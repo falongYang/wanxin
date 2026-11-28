@@ -6,13 +6,13 @@
 
 - `.nvmrc`固定本轮验证的Node22.23.5；package.json仍声明兼容下限，不升级原有根依赖版本。
 - `package-lock.json`为npm10.9.9生成的lockfileVersion 3，根依赖仍为原精确版本，转递依赖由锁和integrity固定；未运行npm update/audit fix或大版本升级。
-- `scripts/candidate-files.json`精确列出候选文件；包含清单脚本自身、锁、版本文件、配置模板、服务端/前端、测试、操作脚本与稳定产品/操作文档。`prototype/index.html`仅作为原型源文件保留，不属于Vite构建入口。
+- `scripts/candidate-files.json`精确列出候选文件；包含清单脚本自身、锁、版本文件、配置模板、服务端/前端、静态资源、测试、操作脚本与稳定产品/操作文档。`prototype/index.html`仅作为原型源文件保留，不属于Vite构建入口。
 - 不含真实.env、邀请/密钥文件、运行目录、SQLite/数据、node_modules、dist、Git元数据或任何docs/verification输出（包括历史截图）。校验报告不递归参与自身摘要。
-- 只允许正规文件，拒绝符号链接；server/src/scripts/tests中新源码必须显式更新清单，避免静默漏包。白名单不能自动判断源码内容是否误写秘密，生产前仍按既定秘密注入边界审阅；本轮没有读取真实.env。
+- 只允许正规文件，拒绝符号链接；server/src/scripts/tests 中的新源码和 public 中的新资源必须显式更新清单，避免静默漏包。白名单不能自动判断源码内容是否误写秘密，生产前仍按既定秘密注入边界审阅；本轮没有读取真实.env。
 
 ## 摘要规则
 
-每文件记录POSIX相对路径、字节长度、原始字节SHA-256，按路径ASCII/UTF-16顺序排序；源码摘要为该文件记录数组紧凑JSON（无末尾换行）的SHA-256。构建产物用同一规则，对dist中的全部html/css/js逐文件记录并再聚合。两套摘要相互独立，构建产物不混入源码。
+每文件记录POSIX相对路径、字节长度、原始字节SHA-256，按路径ASCII/UTF-16顺序排序；源码摘要为该文件记录数组紧凑JSON（无末尾换行）的SHA-256。构建产物用同一规则，对dist 中的全部 HTML、CSS、JS、PNG 和 Web App Manifest 逐文件记录并聚合。每个 public 源文件必须在构建目录有相同相对路径和 SHA-256。两套摘要相互独立，构建产物不混入源码。
 
 输出schemaVersion=1；source.kind=working-tree-snapshot，versionLabel明确未提交工作树；baseCommit只记录上下文，不参与源码摘要。副本没有.git时baseCommit为空，不影响逐文件及摘要核验。Node必须精确匹配.nvmrc。
 

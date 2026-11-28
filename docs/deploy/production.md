@@ -73,3 +73,16 @@ node scripts/access-control.mjs generate /绝对/私密/new-issue trial-001 1 to
 - 仍缺（需 owner 提供）：SSH 登录身份（当前本机密钥 root 被拒，agent 无身份）、HTTPS 域名与证书（443 未开）、真实模型密钥与生产阈值、持久卷路径与备份 RPO/RTO 责任人。
 
 > AI生成
+
+
+## 前端上传完整性校验
+
+按[候选构建流程](../build-candidate.md)生成 `candidate.json`，将同一候选的 `dist/` 打包上传。将压缩包解到新建的暂存目录。校验脚本与上传前生成的清单放在暂存目录外。在目标机器运行：
+
+```sh
+node /absolute/path/candidate-manifest.mjs \
+  --dist-root /absolute/path/staging/dist \
+  --verify-artifacts /absolute/path/candidate.json
+```
+
+命令退出码为 0 且输出 `artifacts_verified` 后，才可切换现网目录。校验覆盖构建入口、JS/CSS、PWA 文件及全部立绘帧，缺失、额外文件和内容差异都会失败。校验失败时丢弃该暂存目录，重新上传并验证。保留上一版目录供回滚，切换后抽查入口和静态资源。

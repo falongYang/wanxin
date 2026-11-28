@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
@@ -57,4 +60,44 @@ test('未知源码、秘密路径白名单、符号链接及带认证锁URL均�
   writeFileSync(join(f.root, 'src/main.ts'), '// restored')
   writeFileSync(join(f.root, 'package-lock.json'), JSON.stringify({ packages: { private: { resolved: 'https://user:password@example.com/pkg.tgz' } } }))
   assert.throws(() => sourceManifest(f.root), /unsafe resolved URL/)
+})
+
+test('候选复制 PWA 和立绘资源，构建缺图或内容变化时拒绝', t => {
+  const { parent, root, files } = fixture(t)
+  const assets = ['manifest.webmanifest', 'icon-512.png', 'avatar-packs/linzhou-pack1-open.png']
+  mkdirSync(join(root, 'public', 'avatar-packs'), { recursive: true })
+  mkdirSync(join(root, 'dist', 'avatar-packs'))
+  for (const asset of assets) writeFileSync(join(root, 'public', asset), asset)
+  writeFileSync(join(root, 'scripts/candidate-files.json'), JSON.stringify([...files, ...assets.map(asset => 'public/' + asset)]))
+
+  const source = sourceManifest(root)
+  const copy = copyCandidate(root, join(parent, 'copy'), source)
+  assert.deepEqual(sourceManifest(copy), source)
+  const dist = join(root, 'dist')
+  assert.throws(() => artifactManifest(dist, source), /Missing public artifact/)
+  for (const asset of assets) writeFileSync(join(dist, asset), asset)
+  assert.equal(artifactManifest(dist, source).files.length, assets.length + 1)
+  writeFileSync(join(dist, assets[2]), 'damaged')
+  assert.throws(() => artifactManifest(dist, source), /Public artifact checksum mismatch/)
+  writeFileSync(join(root, 'public', 'unlisted.png'), 'unlisted')
+  assert.throws(() => sourceManifest(root), /Unlisted public file/)
+})
+
+test('上传后的校验命令脱离源码运行，拒绝缺失、改动和多余文件', t => {
+  const { parent, root } = fixture(t)
+  const dist = join(root, 'dist')
+  const script = fileURLToPath(new URL('../scripts/candidate-manifest.mjs', import.meta.url))
+  const report = join(parent, 'candidate.json')
+  const asset = join(dist, 'avatar.png')
+  writeFileSync(asset, 'original')
+  writeFileSync(report, JSON.stringify({ artifacts: artifactManifest(dist) }))
+  const verify = () => spawnSync(process.execPath, [script, '--dist-root', dist, '--verify-artifacts', report], { cwd: parent, encoding: 'utf8' })
+  assert.equal(verify().status, 0)
+  writeFileSync(asset, 'modified')
+  assert.equal(verify().status, 1)
+  rmSync(asset)
+  assert.equal(verify().status, 1)
+  writeFileSync(asset, 'original')
+  writeFileSync(join(dist, 'extra.js'), 'extra')
+  assert.equal(verify().status, 1)
 })
