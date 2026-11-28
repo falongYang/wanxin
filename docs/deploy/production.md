@@ -77,7 +77,7 @@ node scripts/access-control.mjs generate /绝对/私密/new-issue trial-001 1 to
 
 ## 前端上传完整性校验
 
-按[候选构建流程](../build-candidate.md)生成 `candidate.json`，将同一候选的 `dist/` 打包上传。将压缩包解到新建的暂存目录。校验脚本与上传前生成的清单放在暂存目录外。在目标机器运行：
+按[候选构建流程](../build-candidate.md)生成 `candidate.json`，将同一候选的 `dist/` 打包上传。在 macOS 上用 `COPYFILE_DISABLE=1 tar --no-xattrs -cf frontend.tar -C dist .`，避免生成 Linux 解包后会出现的 AppleDouble 文件。将压缩包解到新建的暂存目录。校验脚本与上传前生成的清单放在暂存目录外。在目标机器运行：
 
 ```sh
 node /absolute/path/candidate-manifest.mjs \
