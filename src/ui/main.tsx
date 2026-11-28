@@ -102,37 +102,56 @@ function Weather({ city, selectCity }: { city: City | null; selectCity: (city: C
   </details>
 }
 
-function ConversationDrawer({ messages, busy, togglePin }: {
+function ConversationDrawer({ messages, busy, togglePin, jumpToMessage, drawer, searchInput, restoreMenuFocus }: {
   messages: Message[]
   busy: boolean
   togglePin: (message: Message) => void
+  jumpToMessage: (id: string) => void
+  drawer: React.RefObject<HTMLDetailsElement | null>
+  searchInput: React.RefObject<HTMLInputElement | null>
+  restoreMenuFocus: () => void
 }) {
-  const drawer = useRef<HTMLDetailsElement>(null)
   const [query, setQuery] = useState('')
-  const term = query.trim().toLocaleLowerCase()
-  const matching = messages.filter(message => message.status === 'complete' &&
-    (term ? message.content.toLocaleLowerCase().includes(term) : message.pinned))
-  const entries = [...matching.filter(message => message.pinned).reverse(),
-    ...matching.filter(message => !message.pinned).reverse()]
+  const term = query.trim()
+  const pattern = term ? new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu') : null
+  const entries = messages.flatMap(message => {
+    if (message.status !== 'complete') return []
+    const match = pattern?.exec(message.content)
+    if (pattern ? !match : !message.pinned) return []
+    return [{ message, match }]
+  }).reverse()
+  entries.sort((left, right) => Number(Boolean(right.message.pinned)) - Number(Boolean(left.message.pinned)))
 
-  return <details ref={drawer} className="history-drawer">
+  return <details ref={drawer} className="history-drawer" onKeyDown={event => {
+    if (event.key !== 'Escape' || !drawer.current?.open) return
+    event.preventDefault()
+    drawer.current.open = false
+    restoreMenuFocus()
+  }}>
     <summary>会话抽屉</summary>
     <div className="drawer-panel">
-      <input type="search" aria-label="搜索聊天记录" placeholder="搜索聊天记录" value={query}
-        onChange={event => setQuery(event.target.value)} />
-      {!entries.length && <p>{term ? '未找到匹配的消息。' : '置顶的消息会显示在这里。'}</p>}
+      <div className="drawer-search">
+        <input ref={searchInput} type="search" aria-label="搜索聊天记录" placeholder="搜索聊天记录"
+          autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} />
+        {query && <button type="button" onClick={() => { setQuery(''); searchInput.current?.focus() }}>清空查找</button>}
+      </div>
+      {!entries.length && <p role="status">{term ? '未找到匹配的消息。' : '置顶的消息会显示在这里。'}</p>}
       <ul aria-label={term ? '搜索结果' : '置顶消息'}>
-        {entries.map(message => <li key={message.id}>
-          <button type="button" onClick={() => {
-            if (drawer.current) drawer.current.open = false
-            const target = document.getElementById('message-' + message.id)
-            target?.focus({ preventScroll: true })
-            target?.scrollIntoView({ block: 'center' })
-          }}>{message.content.slice(0, 100)}</button>
-          <button type="button" disabled={busy} onClick={() => togglePin(message)}>
-            {message.pinned ? '取消置顶' : '置顶'}
-          </button>
-        </li>)}
+        {entries.map(({ message, match }) => {
+          const before = match ? Array.from(message.content.slice(0, match.index)) : []
+          const after = Array.from(message.content.slice(match ? match.index + match[0].length : 0))
+          const tailLength = match ? 36 : 100
+          return <li key={message.id}>
+            <button type="button" onClick={() => {
+              if (drawer.current) drawer.current.open = false
+              jumpToMessage(message.id)
+            }}>{before.length > 24 && '…'}{before.slice(-24).join('')}{match && <mark>{match[0]}</mark>}
+              {after.slice(0, tailLength).join('')}{after.length > tailLength && '…'}</button>
+            <button type="button" disabled={busy} onClick={() => togglePin(message)}>
+              {message.pinned ? '取消置顶' : '置顶'}
+            </button>
+          </li>
+        })}
       </ul>
     </div>
   </details>
@@ -215,6 +234,10 @@ function App() {
   const originalCard = useRef<CardDraft | null>(null)
   const [sourceTarget, setSourceTarget] = useState<string | null>(null)
   const [highlighted, setHighlighted] = useState<string | null>(null)
+  const chatMenu = useRef<HTMLDetailsElement>(null)
+  const chatMenuTrigger = useRef<HTMLElement>(null)
+  const conversationDrawer = useRef<HTMLDetailsElement>(null)
+  const conversationSearch = useRef<HTMLInputElement>(null)
   const [messageMenu, setMessageMenu] = useState<string | null>(null)
   const menuMessage = useRef<string | null>(null)
   const restoreMessageFocus = useRef(false)
@@ -694,12 +717,21 @@ function App() {
           ? <LiveStage characterId={character.id} config={avatarV3} atmosphere={theme as AtmosphereKey} talking={busy} parallax={0} className="av25-chat-head" />
           : avatarNode(38)}</span><span><strong>{character?.name ?? '角色'}</strong><small>AI 虚构角色</small></span></div>
         <button type="button" disabled={busy} onClick={() => { setReturnFromCards('chat'); void cardAction(showCards) }} className="icon-btn" aria-label="共同经历" title="共同经历"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="6.5" width="17" height="12" rx="2.5" /><path d="m4.5 8.5 7.5 5.5 7.5-5.5" /></svg></button>
-        <details className="chat-menu"><summary>菜单</summary>
-          <button type="button" disabled={busy} onClick={() => void clearSession()}>清除会话</button>
+        <details ref={chatMenu} className="chat-menu"><summary ref={chatMenuTrigger}>菜单</summary>
+          <div className="chat-menu-panel">
+            <button type="button" onClick={() => {
+              if (chatMenu.current) chatMenu.current.open = false
+              if (conversationDrawer.current) conversationDrawer.current.open = true
+              conversationSearch.current?.focus()
+            }}>查找聊天记录</button>
+            <button type="button" disabled={busy} onClick={() => void clearSession()}>清除会话</button>
+          </div>
         </details>
       </header>
       <section className="history" aria-label="聊天记录"><p className="history-intro">{character?.scene ?? '深夜 · 想说的话，这里都听得到'}</p>
-        <ConversationDrawer messages={messages} busy={busy} togglePin={message => void togglePin(message)} />
+        <ConversationDrawer messages={messages} busy={busy} togglePin={message => void togglePin(message)}
+          jumpToMessage={setSourceTarget} drawer={conversationDrawer} searchInput={conversationSearch}
+          restoreMenuFocus={() => chatMenuTrigger.current?.focus()} />
         {messages.map(message => <div className={'bubble-wrap ' + message.role} key={message.id}>
           {message.role === 'assistant' && <span className="bubble-avatar" aria-hidden="true">{avatarNode(30, true)}</span>}
           <div id={'message-' + message.id} tabIndex={-1} className={'bubble ' + message.role + (highlighted === message.id ? ' source-highlight' : '')}>

@@ -93,6 +93,7 @@
   "scripts/trial-metrics.mjs",
   "scripts/verify-access-ui.mjs",
   "scripts/verify-card-library.mjs",
+  "scripts/verify-chat-search.mjs",
   "scripts/verify-merged-ui.mjs",
   "scripts/verify-ui.mjs",
   "server/access.mjs",
