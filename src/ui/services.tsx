@@ -15,7 +15,7 @@ export function openService(service: ServiceItem) {
     if (!allowed) return
     try { localStorage.setItem(AUTH_KEY, '1') } catch { /* 隐私模式下跳过记忆 */ }
   }
-  void fetch('/api/services/' + service.id + '/click', {
+  void fetch(new URL('api/services/' + service.id + '/click', document.baseURI), {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
   }).catch(() => { /* 统计失败不影响打开 */ })
   window.location.href = service.scheme

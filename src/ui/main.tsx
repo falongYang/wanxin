@@ -44,7 +44,7 @@ function newRequestId() {
 }
 
 async function api<T>(path: string, data?: unknown, method = data === undefined ? 'GET' : 'POST'): Promise<T> {
-  const response = await fetch('/api/' + path, {
+  const response = await fetch(new URL('api/' + path, document.baseURI), {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
