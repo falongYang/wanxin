@@ -7,7 +7,7 @@ const base = process.env.UI_BASE_URL || 'http://127.0.0.1:5173'
 async function openSculpt(page) {
   await page.getByRole('button', { name: '3D 捏捏', exact: true }).click()
   await page.getByRole('region', { name: '3D 捏捏工作台' }).waitFor()
-  await page.getByRole('group', { name: '形象预览模式' }).waitFor()
+  await page.getByText('其他预览与部件', { exact: true }).waitFor()
 }
 async function enter(page, fresh = true) {
   await page.goto(base)
@@ -106,9 +106,9 @@ try {
       }
     }
     assert.equal(renderedAngles.size, 4)
-    await page.getByRole('button', { name: '角色 3D', exact: true }).click()
-    assert.equal(await derived.count(), 1)
-    await page.getByRole('button', { name: '自由换装', exact: true }).click()
+    for (const label of ['多视角 3D', '角色 3D', '自由换装']) {
+      assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 0)
+    }
     assert.equal(await derived.count(), 1)
     await page.getByRole('button', { name: '45°', exact: true }).click()
     const cardigan = await snapshot()
@@ -224,6 +224,9 @@ try {
     await page.getByText('其他预览与部件', { exact: true }).click()
     await page.getByRole('button', { name: '全组件换装', exact: true }).click()
     assert.equal(await page.getByRole('combobox', { name: '发型' }).inputValue(), 'ponytail')
+    await page.getByRole('button', { name: '回到 3D 捏捏', exact: true }).click()
+    await derived.waitFor()
+    assert.equal(await page.getByRole('slider', { name: '脸宽', exact: true }).inputValue(), '60')
     await page.getByRole('button', { name: '返回插画', exact: true }).click()
     await page.locator('.av25-house-stage').waitFor()
     await page.close()

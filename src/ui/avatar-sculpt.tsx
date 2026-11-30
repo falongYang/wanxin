@@ -69,7 +69,6 @@ export function AvatarSculpt({ characterId, pack, theme, api, onClose }: {
   const alignmentAvailable = characterId === 'lin-zhou' && pack.id === 'pack1'
   const modelVersion = alignmentAvailable ? 'lin-zhou-radio-v3' : undefined
   const [mode, setMode] = useState<'aligned' | 'model' | 'asset' | 'turnaround'>(alignmentAvailable ? 'turnaround' : 'model')
-  const [studio, setStudio] = useState<'reference' | 'role' | 'wardrobe'>('reference')
   const detailedView = mode === 'asset' || mode === 'turnaround'
   const [reference, setReference] = useState(0)
   const [expression, setExpression] = useState<'calm' | 'smile' | 'blink'>('calm')
@@ -178,9 +177,7 @@ export function AvatarSculpt({ characterId, pack, theme, api, onClose }: {
     setError('')
   }
 
-  function openIllustratedStudio(tab: typeof studio) {
-    setStudio(tab)
-    if (mode === 'turnaround') return
+  function returnToSculpt() {
     turnaroundAngle.current = 0
     setReference(0)
     setMode('turnaround')
@@ -232,14 +229,7 @@ export function AvatarSculpt({ characterId, pack, theme, api, onClose }: {
   return <section className="sculpt-studio" aria-label="3D 捏捏工作台">
     <header><h2>3D 捏捏</h2><button type="button" className="secondary" onClick={onClose}>返回插画</button></header>
     {alignmentAvailable && <>
-      <div className="av25-chip-row" role="group" aria-label="形象预览模式">
-        <button type="button" className="secondary" aria-pressed={mode === 'turnaround' && studio === 'reference'}
-          onClick={() => openIllustratedStudio('reference')}>多视角 3D</button>
-        <button type="button" className="secondary" aria-pressed={mode === 'turnaround' && studio === 'role'}
-          onClick={() => openIllustratedStudio('role')}>角色 3D</button>
-        <button type="button" className="secondary" aria-pressed={mode === 'turnaround' && studio === 'wardrobe'}
-          onClick={() => openIllustratedStudio('wardrobe')}>自由换装</button>
-      </div>
+      {mode !== 'turnaround' && <button type="button" className="secondary" onClick={returnToSculpt}>回到 3D 捏捏</button>}
       <details className="sculpt-advanced">
         <summary>其他预览与部件</summary>
         <div className="av25-chip-row">
@@ -306,7 +296,7 @@ export function AvatarSculpt({ characterId, pack, theme, api, onClose }: {
       </label>)}</div>
     </fieldset>
     {mode === 'turnaround' && <fieldset disabled={disabled}>
-      <legend>{studio === 'wardrobe' ? '换装与配色' : '发型、衣着与配色'}</legend>
+      <legend>发型、衣着与配色</legend>
       <label>发型 <select value={config.hair.style === 'short-clean' ? 'short-clean' : 'radio-waves'} onChange={event =>
         change({ ...config, hair: { ...config.hair, style: event.currentTarget.value } })}>
         <option value="radio-waves">电台层次中发</option><option value="short-clean">利落短发</option>
@@ -335,7 +325,7 @@ export function AvatarSculpt({ characterId, pack, theme, api, onClose }: {
       </div>
       <p className="sculpt-mode-note">可在「其他预览与部件」里调整更多配饰、发型和表情。</p>
     </fieldset>}
-    {mode === 'aligned' && <p className="sculpt-mode-note">贴合模式支持调整五官。可切回角色 3D 换发型和衣着。</p>}
+    {mode === 'aligned' && <p className="sculpt-mode-note">贴合模式支持调整五官。可回到 3D 捏捏换发型和衣着。</p>}
     {mode === 'asset' && <fieldset disabled={disabled}>
       <legend>发型与衣着</legend>
       <label>发型 <select value={config.hair.style === 'short-clean' ? 'short-clean' : 'radio-waves'} onChange={event =>
