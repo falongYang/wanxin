@@ -23,8 +23,8 @@ server {
     # API reverse proxy to the Node service bound on 127.0.0.1:3001.
     # Do NOT inject X-Forwarded-For unless single-proxy mode is explicitly
     # approved AND this is the unique trusted proxy (the app validates socket IP).
-    location /api/ {
-        proxy_pass http://127.0.0.1:3001;
+    location ^~ /wanxin/api/ {
+        proxy_pass http://127.0.0.1:3001/api/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header Connection "";

@@ -45,7 +45,7 @@ SQLite 持久卷: 服务账号可写的受限绝对路径（受控模式要求�
 ## 5. nginx 反代（`docs/deploy/nginx.conf.example`）
 
 - `server` 监听 443，`ssl_certificate` 指向合法证书（Let's Encrypt 或既有 CA）。
-- `location /api/` → `proxy_pass http://127.0.0.1:3001`，携带 `Host`，不自行注入 `X-Real-IP`（除非启用已批准的 `single-proxy` 且 owner 确认唯一反代）。
+- `location ^~ /wanxin/api/` → `proxy_pass http://127.0.0.1:3001/api/`，携带 `Host`，不自行注入 `X-Real-IP`（除非启用已批准的 `single-proxy` 且 owner 确认唯一反代）。
 - 静态文件：`root /var/www/ant-epoch`，对 `/wanxin/` 走 SPA 回退到 `index.html`。
 - 用 `PUBLIC_ORIGIN` 与浏览器 `Origin` 一致校验（应用侧已强制）。
 - **未批准前**不设置不可信 `X-Forwarded-For`，默认取 socket 地址做限流。
