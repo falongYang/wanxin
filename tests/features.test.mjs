@@ -714,3 +714,26 @@ test('小纸条正在生成时暂停记忆，旧结果不会返回或缓存', as
   assert.notEqual(pausedHome.care.today, '这条包含暂停前的个性化内容。')
   assert.deepEqual((await request('home', undefined, cookie)).json().care, pausedHome.care)
 })
+
+test('3D 捏捏与插画配置分别保存，造型权限与会话隔离', async t => {
+  const app = createApp(':memory:', async () => '回复', { access: developmentPolicy() })
+  t.after(() => app.emit('close'))
+  const request = makeClient(app)
+  const cookie = await session(request, 'lin-zhou')
+  const other = await session(request, 'lin-zhou')
+  const illustration = { version: 3, characterId: 'lin-zhou', packId: 'pack1', expression: 'smile' }
+  const sculpt = { version: 2, face: { faceWidth: 34 }, eyes: {}, nose: {}, lips: {}, hair: {}, body: {}, skin: {}, outfit: {} }
+  await request('avatar', { config: illustration }, cookie, 'PUT')
+  assert.equal((await request('avatar/sculpt/pack1', { config: sculpt }, cookie, 'PUT')).status, 200)
+  assert.equal((await request('avatar/sculpt/pack1', null, cookie)).json().config.face.faceWidth, 34)
+  const assetVersion = 'lin-zhou-radio-v1'
+  assert.equal((await request('avatar/sculpt/pack1', { config: sculpt, assetVersion }, cookie, 'PUT')).status, 200)
+  assert.equal((await request('avatar/sculpt/pack1', null, cookie)).json().assetVersion, assetVersion)
+  assert.equal((await request('avatar/sculpt/pack1', { config: sculpt, assetVersion: 'other' }, cookie, 'PUT')).status, 400)
+  assert.equal((await request('avatar/sculpt/pack1', null, other)).json().config, null)
+  await request('avatar', { config: { ...sculpt, face: { faceWidth: -24 } } }, other, 'PUT')
+  assert.equal((await request('avatar/sculpt/pack1', null, other)).json().config.face.faceWidth, -24)
+  assert.equal((await request('avatar/sculpt/pack2', { config: sculpt }, cookie, 'PUT')).status, 403)
+  assert.equal((await request('avatar/sculpt/pack6', null, cookie)).status, 404)
+  assert.deepEqual((await request('avatar', null, cookie)).json().config, illustration)
+})

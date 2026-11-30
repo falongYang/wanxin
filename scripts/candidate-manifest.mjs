@@ -18,7 +18,7 @@ function safePath(path) {
   return rootFiles.includes(path) || /^(server|src|scripts|tests)\/.+\.(mjs|js|ts|tsx|css|json)$/.test(path) ||
     /^docs\/(?!verification\/).+\.md$/.test(path) || path === 'prototype/index.html' ||
     /^docs\/deploy\/(nginx\.conf|wanxin\.service)\.example$/.test(path) ||
-    /^public\/(?:avatar-packs\/[a-z0-9-]+\.png|favicon\.png|icon-\d+\.png|manifest\.webmanifest|sw\.js)$/.test(path)
+    /^public\/(?:avatar-packs\/[a-z0-9-]+\.png|avatar-models\/[a-z0-9-]+\.(?:glb|png|webp)|favicon\.png|icon-\d+\.png|manifest\.webmanifest|sw\.js)$/.test(path)
 }
 function regularFile(root, path) {
   const parts = path.split('/')
@@ -74,7 +74,7 @@ export function sourceManifest(directory) {
 export function artifactManifest(directory, source) {
   const root = realpathSync(directory)
   const files = walk(root).map(path => {
-    if (!/\.(html|css|js|png|webmanifest)$/.test(path)) throw new Error('Unexpected build artifact type')
+    if (!/\.(html|css|js|png|webp|glb|webmanifest)$/.test(path)) throw new Error('Unexpected build artifact type')
     const bytes = readFileSync(regularFile(root, path))
     return { path, bytes: bytes.length, sha256: hash(bytes) }
   }).sort(compare)

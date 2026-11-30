@@ -1,7 +1,7 @@
 // 造型小屋：2.5D 插画形象系统（S11 · 造型包体系）
 // 形象 = AI 插画立绘整图（观感=设计稿）+ Layer2D 动效（眨眼/呼吸/视差/说话）。
 // v1 SVG 头像保留为素材加载失败时的降级渲染。
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   CHARACTER_PACKS, decodeShareV3, defaultConfigV3, encodeShareV3, expressionFrame,
@@ -9,6 +9,8 @@ import {
   type AvatarConfigV3, type CharacterId,
 } from './avatar-packs'
 import { Layer2D, renderPackSnapshot, type AtmosphereKey } from './avatar2d'
+
+const AvatarSculpt = lazy(() => import('./avatar-sculpt').then(module => ({ default: module.AvatarSculpt })))
 
 /* ========================================================================
  * 第一部分：SVG 降级头像（v1，素材加载失败时的兜底渲染）
@@ -186,6 +188,7 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
   const [loaded, setLoaded] = useState<AvatarConfigV3 | null>(null)
   const [hydrated, setHydrated] = useState(false)
   const [notice, setNotice] = useState('')
+  const [sculptOpen, setSculptOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [shareInput, setShareInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -236,6 +239,8 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
       <span className="album-spacer" aria-hidden="true" />
     </header>
 
+    {sculptOpen ? <Suspense fallback={<p role="status">正在打开 3D 捏捏…</p>}><AvatarSculpt key={cid + currentPack.id} characterId={cid} pack={currentPack} theme={theme} api={api}
+      onClose={() => setSculptOpen(false)} /></Suspense> : <>
     <div className="av25-house-stage" aria-label={`${characterName}的2.5D形象，会眨眼和呼吸`}>
       {hydrated ? <LiveStage characterId={cid} config={config} atmosphere={theme} parallax={10} frameFill />
         : <div className="av25-holder"><div className="av25-fallback" aria-hidden="true">
@@ -245,6 +250,7 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
     </div>
 
     <div className="av25-actions">
+      <button type="button" disabled={!hydrated || currentPack.level > bondLevel} onClick={() => setSculptOpen(true)}>3D 捏捏</button>
       <button type="button" className="secondary" disabled={!hydrated} onClick={() => setShareOpen(true)}>形象码</button>
       {dirty && <span className="av25-dirty">有未保存的调整</span>}
     </div>
@@ -305,5 +311,6 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
         </div>
       </div>
     </div>}
+    </>}
   </section>
 }

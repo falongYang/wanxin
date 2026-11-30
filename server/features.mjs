@@ -139,6 +139,7 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
     CREATE TABLE IF NOT EXISTS moment_likes (momentId TEXT NOT NULL REFERENCES moments(id) ON DELETE CASCADE, threadId TEXT NOT NULL, PRIMARY KEY(momentId, threadId));
     CREATE TABLE IF NOT EXISTS moment_comments (id TEXT PRIMARY KEY, momentId TEXT NOT NULL REFERENCES moments(id) ON DELETE CASCADE, author TEXT NOT NULL CHECK(author IN ('user','character')), content TEXT NOT NULL, createdAt TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS avatar_config (threadId TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE, config TEXT NOT NULL, updatedAt TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS avatar_sculpts (threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, packId TEXT NOT NULL, config TEXT NOT NULL, PRIMARY KEY(threadId, packId));
     CREATE TABLE IF NOT EXISTS letters (id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, day TEXT NOT NULL, content TEXT NOT NULL, readAt TEXT, createdAt TEXT NOT NULL, UNIQUE(threadId, day));
     CREATE TABLE IF NOT EXISTS anniversaries (id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, title TEXT NOT NULL, date TEXT NOT NULL, repeatYearly INTEGER NOT NULL DEFAULT 1, createdAt TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS wishes (id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, content TEXT NOT NULL, blessing TEXT, createdAt TEXT NOT NULL);
@@ -393,6 +394,32 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
     }
 
     if (resource === 'avatar') {
+      if (arg === 'sculpt') {
+        if (!/^pack[1-5]$/.test(action ?? '') || seg.length !== 4) return { status: 404, data: {} }
+        const level = Number(action.slice(4))
+        if (level > bondInfo(threadId).level) return { status: 403, data: { error: '这套造型尚未解锁' } }
+        if (method === 'GET') {
+          const saved = db.prepare('SELECT config FROM avatar_sculpts WHERE threadId = ? AND packId = ?').get(threadId, action)
+          const legacy = !saved && action === 'pack1' && db.prepare('SELECT config FROM avatar_config WHERE threadId = ?').get(threadId)
+          const config = saved ? JSON.parse(saved.config) : legacy ? JSON.parse(legacy.config) : null
+          return { status: 200, data: { config: config?.version === 2 ? sanitizeAvatarV2(config) : null,
+            ...(saved && config?.assetVersion === 'lin-zhou-radio-v1' && { assetVersion: config.assetVersion }) } }
+        }
+        if (method === 'PUT') {
+          const config = body?.config?.version === 2 ? sanitizeAvatarV2(body.config) : null
+          if (!config) return { status: 400, data: { error: '3D 配置不可用' } }
+          const assetVersion = body?.assetVersion
+          if (assetVersion !== undefined && (assetVersion !== 'lin-zhou-radio-v1' || action !== 'pack1' ||
+            db.prepare('SELECT characterId FROM threads WHERE id = ?').get(threadId)?.characterId !== 'lin-zhou')) {
+            return { status: 400, data: { error: '3D 资产版本不适用' } }
+          }
+          db.prepare('INSERT INTO avatar_sculpts VALUES (?, ?, ?) ON CONFLICT(threadId, packId) DO UPDATE SET config = excluded.config')
+            .run(threadId, action, JSON.stringify({ ...config, assetVersion }))
+          return { status: 200, data: { config, ...(assetVersion !== undefined && { assetVersion }) } }
+        }
+        return null
+      }
+      if (arg) return null
       if (method === 'GET') {
         const row = db.prepare('SELECT config FROM avatar_config WHERE threadId = ?').get(threadId)
         let config = null

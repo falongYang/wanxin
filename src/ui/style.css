@@ -1293,3 +1293,37 @@ blockquote {
 .message-reaction { margin-top: .35rem; }
 .message-reaction summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--muted); font-size: .75rem; }
 .message-reaction button[aria-pressed=true], .interaction-actions button[aria-pressed=true] { border-color: var(--gold); }
+
+.sculpt-studio { display: grid; gap: .9rem; }
+.sculpt-studio > header { display: flex; gap: .75rem; justify-content: space-between; align-items: center; }
+.sculpt-studio h2 { margin: 0; }
+.sculpt-stage { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: .55rem; }
+.sculpt-stage figure { margin: 0; min-width: 0; padding: .3rem; border-radius: 14px; background: var(--glass); border: 1px solid var(--line); }
+.sculpt-stage figcaption, .sculpt-stage figure p { margin: .35rem 0 0; color: var(--muted); font-size: .75rem; text-align: center; }
+.sculpt-canvas, .sculpt-stage img { width: 100%; height: clamp(180px, 55vw, 360px); }
+.sculpt-stage img { display: block; object-fit: contain; }
+.sculpt-studio fieldset { min-width: 0; margin: 0; padding: .75rem; border: 1px solid var(--line); border-radius: 14px; }
+.sculpt-studio label { display: grid; gap: .25rem; margin-bottom: .4rem; }
+.sculpt-studio input { width: 100%; accent-color: var(--gold); }
+.sculpt-sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.sculpt-sliders output { color: var(--muted); }
+.sculpt-studio .av25-chip-row { flex-wrap: wrap; }
+.sculpt-studio button[aria-pressed=true] { border-color: var(--gold); }
+.sculpt-canvas canvas { width: 100%; height: 100%; }
+
+.sculpt-stage-aligned { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sculpt-mode-note { margin: 0; color: var(--muted); font-size: .83rem; }
+
+.sculpt-stage-asset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sculpt-stage-full { grid-template-columns: minmax(0, 1fr); }
+.sculpt-turnaround {
+  width: min(100%, clamp(90px, 27.5vw, 180px)); aspect-ratio: 1 / 2; margin-inline: auto;
+  background: 0 center / 400% 100% no-repeat;
+}
+.sculpt-canvas { touch-action: none; }
+@media (max-width: 360px) {
+  .sculpt-stage-asset { grid-template-columns: minmax(0, 1fr); }
+}
+
+.sculpt-color-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+.sculpt-color-row input[type=color] { display: block; height: 44px; min-width: 0; padding: .2rem; }
