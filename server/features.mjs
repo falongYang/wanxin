@@ -94,6 +94,7 @@ const sanitizeAvatarV2 = input => {
   }
   return out
 }
+const RADIO_SCULPT_VERSIONS = new Set(['lin-zhou-radio-v1', 'lin-zhou-radio-v2', 'lin-zhou-radio-v3'])
 const AVATAR_V3_CHARS = new Set(['lin-zhou', 'gu-chuan', 'su-mian'])
 // v3 造型包形象：characterId 白名单 + packId/expressions 标识校验
 // （packId 是否存在于角色目录由客户端 coerceV3 兜底，服务端不依赖前端资产清单）
@@ -403,13 +404,13 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
           const legacy = !saved && action === 'pack1' && db.prepare('SELECT config FROM avatar_config WHERE threadId = ?').get(threadId)
           const config = saved ? JSON.parse(saved.config) : legacy ? JSON.parse(legacy.config) : null
           return { status: 200, data: { config: config?.version === 2 ? sanitizeAvatarV2(config) : null,
-            ...(saved && config?.assetVersion === 'lin-zhou-radio-v1' && { assetVersion: config.assetVersion }) } }
+            ...(saved && RADIO_SCULPT_VERSIONS.has(config?.assetVersion) && { assetVersion: config.assetVersion }) } }
         }
         if (method === 'PUT') {
           const config = body?.config?.version === 2 ? sanitizeAvatarV2(body.config) : null
           if (!config) return { status: 400, data: { error: '3D 配置不可用' } }
           const assetVersion = body?.assetVersion
-          if (assetVersion !== undefined && (assetVersion !== 'lin-zhou-radio-v1' || action !== 'pack1' ||
+          if (assetVersion !== undefined && (!RADIO_SCULPT_VERSIONS.has(assetVersion) || action !== 'pack1' ||
             db.prepare('SELECT characterId FROM threads WHERE id = ?').get(threadId)?.characterId !== 'lin-zhou')) {
             return { status: 400, data: { error: '3D 资产版本不适用' } }
           }

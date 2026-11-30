@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-const asset = new URL('../public/avatar-models/lin-zhou-radio-v1.glb', import.meta.url)
+const asset = new URL('../public/avatar-models/lin-zhou-radio-v3.glb', import.meta.url)
 const editableControls = ['faceWidth', 'jawWidth', 'eyeSize', 'eyeDistance', 'bridge', 'corner']
 const targetNames = [...editableControls.flatMap(key => [key + '_neg', key + '_pos']), 'smile', 'blink']
 const visibleParts = ['body', 'hair_radio-waves', 'hair_short-clean', 'outfit_cardigan', 'outfit_jacket', 'accessory_headphones']
@@ -33,6 +33,13 @@ test('林舟立体资产包含可替换服装、发型及真实网格形变', ()
   assert.equal(manifest.buffers[0].uri, undefined)
   assert.ok(manifest.images.length >= 2)
   assert.ok(manifest.images.every(image => Number.isInteger(image.bufferView) && !image.uri))
+  for (const name of ['top', 'outer']) assert.ok(manifest.materials.some(material =>
+    material.name === name && Number.isInteger(material.normalTexture?.index)), '针织法线材质应随 GLB 导出')
+  const eyes = manifest.materials.filter(material => material.name === 'painted_eye')
+  assert.equal(new Set(eyes.map(material => material.pbrMetallicRoughness.baseColorTexture.index)).size, 2,
+    '左右眼应各自使用从参考取样的纹理')
+  assert.ok(manifest.materials.some(material => material.name === 'hair' &&
+    Number.isInteger(material.normalTexture?.index)), '发丝法线材质应随资产导出')
   const eyeMaterial = manifest.materials.findIndex(material => material.name === 'painted_eye')
   assert.notEqual(eyeMaterial, -1, '虹膜和眼睑阴影应烘焙到眼部曲面材质')
   assert.ok(Number.isInteger(manifest.materials[eyeMaterial].pbrMetallicRoughness.baseColorTexture.index))

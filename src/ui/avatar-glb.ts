@@ -1,6 +1,6 @@
 import {
-  AmbientLight, Box3, DirectionalLight, Group, Mesh, MeshStandardMaterial, PerspectiveCamera,
-  Scene, SRGBColorSpace, Vector3, WebGLRenderer,
+  AmbientLight, Box3, DirectionalLight, Group, Mesh, MeshStandardMaterial, PCFShadowMap, PerspectiveCamera,
+  Scene, SRGBColorSpace, Texture, Vector3, WebGLRenderer,
 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { hslToHex, type AvatarConfigV2 } from './avatar-catalog'
@@ -31,6 +31,8 @@ export class SculptModel {
   private constructor(private host: HTMLElement, private model: Group) {
     this.renderer = new WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true })
     this.renderer.outputColorSpace = SRGBColorSpace
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = PCFShadowMap
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.domElement.style.touchAction = 'none'
     this.renderer.domElement.dataset.preview = 'glb'
@@ -41,15 +43,30 @@ export class SculptModel {
     bounds.getSize(this.size)
     model.position.sub(this.center)
     this.rig.add(model)
-    this.scene.add(this.rig, new AmbientLight('#fff3e5', 1.05))
+    this.scene.add(this.rig, new AmbientLight('#fff1e6', .87))
     const key = new DirectionalLight('#fff1e4', 2.1)
     key.position.set(-3, 4, 6)
+    key.castShadow = true
+    key.shadow.mapSize.set(1024, 1024)
+    key.shadow.camera.left = -2
+    key.shadow.camera.right = 2
+    key.shadow.camera.bottom = -2
+    key.shadow.camera.top = 2
+    key.shadow.bias = -.00035
+    key.shadow.normalBias = .025
+    key.shadow.intensity = .40
     const fill = new DirectionalLight('#e4eaff', .55)
     fill.position.set(4, 0, 4)
     const rim = new DirectionalLight('#fff0df', .8)
     rim.position.set(2, 3, -4)
     this.scene.add(key, fill, rim)
-    model.traverse(child => { if (child instanceof Mesh) this.meshes.push(child) })
+    model.traverse(child => {
+      if (!(child instanceof Mesh)) return
+      const materials = Array.isArray(child.material) ? child.material : [child.material]
+      child.castShadow = materials.every(material => !material.transparent && material.name !== 'painted_eye')
+      child.receiveShadow = materials.every(material => material.name !== 'painted_eye')
+      this.meshes.push(child)
+    })
     this.resize()
   }
 
@@ -120,6 +137,7 @@ export class SculptModel {
 
   dispose() {
     SculptModel.disposeScene(this.model)
+    for (const light of this.scene.children) if (light instanceof DirectionalLight) light.shadow.dispose()
     this.renderer.dispose()
     this.renderer.forceContextLoss()
     this.renderer.domElement.remove()
@@ -132,6 +150,12 @@ export class SculptModel {
       child.geometry.dispose()
       for (const material of Array.isArray(child.material) ? child.material : [child.material]) materials.add(material)
     })
-    for (const material of materials) if (!Array.isArray(material)) material.dispose()
+    const textures = new Set<Texture>()
+    for (const material of materials) {
+      if (Array.isArray(material)) continue
+      for (const value of Object.values(material)) if (value instanceof Texture) textures.add(value)
+      material.dispose()
+    }
+    for (const texture of textures) texture.dispose()
   }
 }

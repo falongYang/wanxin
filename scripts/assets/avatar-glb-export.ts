@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
-import { buildSculptAsset } from '../../src/ui/avatar3d'
+import { buildSculptAsset, loadRadioPortrait } from '../../src/ui/avatar3d'
 import { defaultConfigFor, type AvatarConfigV2 } from '../../src/ui/avatar-catalog'
 
 const controls = {
@@ -69,7 +69,7 @@ function morphDelta(source: GeometryMesh, changed: GeometryMesh, attributeName: 
   return nonzero ? delta : null
 }
 
-function morphModels(base: AvatarConfigV2) {
+function morphModels(base: AvatarConfigV2, reference: HTMLImageElement) {
   return [
     ...Object.entries(controls).flatMap(([name, setValue]) => (
       [[name + '_neg', -60], [name + '_pos', 60]] as const
@@ -78,7 +78,7 @@ function morphModels(base: AvatarConfigV2) {
       build: () => {
         const config = structuredClone(base)
         setValue(config, limit)
-        return buildSculptAsset(config)
+        return buildSculptAsset(config, { reference })
       },
     }))),
     {
@@ -87,20 +87,20 @@ function morphModels(base: AvatarConfigV2) {
         const config = structuredClone(base)
         config.lips.corner = 55
         config.face.cheekFat += 8
-        return buildSculptAsset(config)
+        return buildSculptAsset(config, { reference })
       },
     },
     {
       name: 'blink',
-      build: () => buildSculptAsset(base, { blink: true }),
+      build: () => buildSculptAsset(base, { blink: true, reference }),
     },
   ]
 }
 
-function addMorphs(root: THREE.Group, config: AvatarConfigV2) {
+function addMorphs(root: THREE.Group, config: AvatarConfigV2, reference: HTMLImageElement) {
   const meshes = collect(root)
   const present = new Set<string>()
-  for (const { name, build } of morphModels(config)) {
+  for (const { name, build } of morphModels(config, reference)) {
     const variant = build()
     try {
       const changed = collect(variant)
@@ -127,7 +127,7 @@ function addMorphs(root: THREE.Group, config: AvatarConfigV2) {
       }
     } finally { release(variant) }
   }
-  const missing = morphModels(config).filter(({ name }) => !present.has(name)).map(({ name }) => name)
+  const missing = morphModels(config, reference).filter(({ name }) => !present.has(name)).map(({ name }) => name)
   if (missing.length > 0) throw new Error('No moving vertices for ' + missing.join(', '))
   for (const { mesh } of meshes) mesh.updateMorphTargets()
 }
@@ -153,10 +153,11 @@ export async function exportLinZhou() {
   alternateHair.hair.style = 'short-clean'
   const alternateOutfit = structuredClone(config)
   alternateOutfit.outfit.outer = 'jacket'
-  const models = [config, alternateHair, alternateOutfit].map(model => buildSculptAsset(model))
+  const reference = await loadRadioPortrait('/avatar-models/lin-zhou-radio-reference-v1.png')
+  const models = [config, alternateHair, alternateOutfit].map(model => buildSculptAsset(model, { reference }))
   try {
     const [base, hair, outfit] = models
-    addMorphs(base, config)
+    addMorphs(base, config, reference)
     const primaryParts = collect(base)
     const exportRoot = new THREE.Group()
     exportRoot.name = 'lin_zhou_radio_v1'

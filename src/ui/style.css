@@ -1327,3 +1327,7 @@ blockquote {
 
 .sculpt-color-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
 .sculpt-color-row input[type=color] { display: block; height: 44px; min-width: 0; padding: .2rem; }
+
+.sculpt-advanced summary { min-height: 44px; cursor: pointer; display: flex; align-items: center; color: var(--muted); }
+.sculpt-advanced summary::before { content: '›'; margin-right: .5rem; }
+.sculpt-advanced[open] summary::before { transform: rotate(90deg); }

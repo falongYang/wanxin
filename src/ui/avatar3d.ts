@@ -75,6 +75,40 @@ function strandTexture(): THREE.CanvasTexture {
   texture.repeat.set(3, 2)
   return texture
 }
+export async function loadRadioPortrait(url: string): Promise<HTMLImageElement> {
+  const reference = new Image()
+  reference.src = url
+  await reference.decode()
+  return reference
+}
+
+// The first panel's upper lid, iris and lower lid are located with four anchors.
+function referenceEye(reference: HTMLImageElement, side: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')!
+  const sx = reference.naturalWidth / 1774
+  const sy = reference.naturalHeight / 887
+  if (side < 0) {
+    ctx.translate(canvas.width, 0)
+    ctx.scale(-1, 1)
+  }
+  const x = side < 0 ? 150 : 256
+  ctx.drawImage(reference, x * sx, 272 * sy, 68 * sx, 28 * sy, 0, 0, canvas.width, canvas.height)
+  ctx.resetTransform()
+  const patch = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  for (let row = 0; row < canvas.height; row++) for (let column = 0; column < canvas.width; column++) {
+    const u = column / (canvas.width - 1), v = row / (canvas.height - 1)
+    const alpha = smoothstep(0, .12, Math.min(u, 1 - u)) * smoothstep(0, .19, Math.min(v, 1 - v))
+    patch.data[(row * canvas.width + column) * 4 + 3] = Math.round(alpha * 255)
+  }
+  ctx.putImageData(patch, 0, 0)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  return texture
+}
+
 function radioEyeTexture(iris: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = 256; canvas.height = 128
@@ -160,10 +194,12 @@ function headPoint(nx: number, ny: number, nz: number, p: HeadPicks): THREE.Vect
   let z = nz * SKULL.rz
   if (p.radio) {
     const lowerFace = gauss(ny, -.39, .36)
-    x *= 1 - .085 * lowerFace
-    y -= .085 * gauss(ny, -.73, .27)
-    z += .07 * gauss(ny, -.69, .16) * clamp(nz, 0, 1)
-    z -= .028 * gauss(ny, -.30, .20) * clamp(nz, 0, 1)
+    const front = clamp(nz, 0, 1)
+    x *= 1 - .14 * lowerFace
+    y -= .115 * gauss(ny, -.71, .24)
+    z += .105 * gauss(ny, -.71, .17) * front
+    z -= .082 * gauss(ny, -.34, .22) * front
+    z += .033 * gauss(Math.abs(nx), .51, .14) * gauss(ny, -.03, .17) * front
   }
   const taperT = clamp((0.06 - ny) / 1.06, 0, 1)
   x *= lerp(1, 0.60 + p.jawWidth * 0.0018, Math.pow(taperT, 1.5))
@@ -207,6 +243,18 @@ function headPoint(nx: number, ny: number, nz: number, p: HeadPicks): THREE.Vect
   return new THREE.Vector3(x, y, z)
 }
 
+function frontDepthAt(x: number, y: number, picks: HeadPicks) {
+  let nx = x / SKULL.rx, ny = y / SKULL.ry
+  let surface = new THREE.Vector3()
+  for (let iteration = 0; iteration < 4; iteration++) {
+    const nz = Math.sqrt(Math.max(.001, 1 - nx * nx - ny * ny))
+    surface = headPoint(nx, ny, nz, picks)
+    nx += (x - surface.x) / SKULL.rx
+    ny += (y - surface.y) / SKULL.ry
+  }
+  return surface.z
+}
+
 function headGeometry(p: HeadPicks): THREE.BufferGeometry {
   const geometry = new THREE.SphereGeometry(1, 64, 48)
   const position = geometry.attributes.position as THREE.BufferAttribute
@@ -227,12 +275,12 @@ function tintFace(geometry: THREE.BufferGeometry, blush: number) {
     const x = vertex.getX(index), y = vertex.getY(index), z = vertex.getZ(index)
     const front = smoothstep(.18, .58, z)
     const cheek = gauss(Math.abs(x), .34, .15) * gauss(y, -.14, .16)
-    const noseTip = gauss(x, 0, .12) * gauss(y, -.12, .115)
+    const noseTip = gauss(x, 0, .10) * gauss(y, -.12, .115)
     const eyeSocket = gauss(Math.abs(x), .25, .135) * gauss(y, .11, .095)
-    const lowerLipShadow = gauss(x, 0, .15) * gauss(y, -.47, .047)
+    const lowerLipShadow = gauss(x, 0, .13) * gauss(y, -.47, .047)
     const warmth = front * (cheek * (.05 + blush * .0018) + noseTip * .08)
     const shade = smoothstep(.36, .71, Math.abs(x)) * .105 + smoothstep(-.43, -.94, y) * .15 +
-      front * (eyeSocket * .13 + lowerLipShadow * .10)
+      front * (eyeSocket * .15 + lowerLipShadow * .12 + gauss(Math.abs(x), .105, .045) * gauss(y, -.31, .095) * .065)
     color.set([1 - shade * .66, 1 - warmth * 1.56 - shade, 1 - warmth * 1.82 - shade * 1.08], index * 3)
   }
   geometry.setAttribute('color', new THREE.BufferAttribute(color, 3))
@@ -295,11 +343,13 @@ function radioLock(material: THREE.Material, phi: number, fall: number, sweep: n
   const geometry = paramSurface((u, v) => {
     const across = u * 2 - 1
     const taper = Math.pow(Math.sin(Math.PI * Math.max(.01, v) * .96), .72) * (1 - .86 * v * v)
-    const angle = phi + sweep * (v * v) + across * width * taper
-    const height = lerp(.91, fall, v)
+    const rootHeight = .87 + .07 * hash2(phi, 2)
+    const angle = phi + sweep * (v * v) + across * width * taper +
+      Math.sin(Math.PI * v * 1.35) * Math.sign(sweep) * .075
+    const height = lerp(rootHeight, fall, v) + Math.sin(v * Math.PI) * .025
     const radial = Math.sqrt(Math.max(.16, 1 - height * height))
     const lift = 1.02 + .16 * Math.sin(v * Math.PI) + .045 * (1 - across * across)
-    const flick = Math.max(0, v - .72) * (fall < -.2 ? .22 : .05)
+    const flick = Math.max(0, v - .70) * (fall < -.2 ? .28 : .07)
     return new THREE.Vector3(
       Math.sin(angle) * HAIR_SKULL.x * radial * lift + Math.sign(phi) * flick,
       height,
@@ -425,6 +475,12 @@ function buildHair(config: AvatarConfigV2, material: THREE.Material): { group: T
         const phi = 1.6 + index * .28
         const sweep = Math.sin(index * 1.8) * .32
         group.add(radioLock(material, phi, -.67 + hash2(index, 9) * .20 + length * .003, sweep, .43))
+      }
+      for (const [phi, fall, sweep, width] of [
+        [-.86, .145, -.64, .085], [-.27, .21, -.51, .072], [.38, .275, .52, .074],
+        [1.03, -.56, .39, .086], [-1.18, -.65, -.52, .084], [2.07, -.96, .46, .081],
+      ]) {
+        group.add(radioLock(material, phi, fall + length * .002, sweep, width))
       }
       if (material instanceof THREE.MeshStandardMaterial) material.vertexColors = true
       group.traverse(object => {
@@ -569,13 +625,18 @@ type AvatarParts = {
 }
 
 const disposeDeep = (object: THREE.Object3D) => {
+  const materials = new Set<THREE.Material>()
+  const textures = new Set<THREE.Texture>()
   object.traverse(node => {
-    const mesh = node as THREE.Mesh
-    if (mesh.geometry) mesh.geometry.dispose()
-    const material = (mesh as unknown as { material?: THREE.Material | THREE.Material[] }).material
-    if (Array.isArray(material)) material.forEach(item => item.dispose())
-    else if (material) material.dispose()
+    if (!(node instanceof THREE.Mesh)) return
+    node.geometry.dispose()
+    for (const material of Array.isArray(node.material) ? node.material : [node.material]) materials.add(material)
   })
+  for (const material of materials) {
+    for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value)
+    material.dispose()
+  }
+  for (const texture of textures) texture.dispose()
 }
 
 function garmentLathe(color: THREE.Color, texture: THREE.CanvasTexture, scaleR = 1, yOffset = 0, frontOpening = 0) {
@@ -590,6 +651,65 @@ function garmentLathe(color: THREE.Color, texture: THREE.CanvasTexture, scaleR =
   const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile, 48, frontOpening, Math.PI * 2 - frontOpening * 2), material)
   mesh.scale.set(1, 1, 0.86)
   return mesh
+}
+
+function knitNormal(texture: THREE.CanvasTexture) {
+  const source = texture.image as HTMLCanvasElement
+  const context = source.getContext('2d')!
+  const { data, width, height } = context.getImageData(0, 0, source.width, source.height)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const output = canvas.getContext('2d')!
+  const frame = output.createImageData(width, height)
+  const value = (x: number, y: number) => data[((y + height) % height * width + (x + width) % width) * 4] / 255
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const gradient = new THREE.Vector3((value(x - 1, y) - value(x + 1, y)) * 1.9,
+      (value(x, y + 1) - value(x, y - 1)) * 1.9, 1).normalize()
+    const offset = (y * width + x) * 4
+    frame.data.set([(gradient.x + 1) * 127.5, (gradient.y + 1) * 127.5, (gradient.z + 1) * 127.5, 255], offset)
+  }
+  output.putImageData(frame, 0, 0)
+  const normal = new THREE.CanvasTexture(canvas)
+  normal.wrapS = texture.wrapS
+  normal.wrapT = texture.wrapT
+  normal.repeat.copy(texture.repeat)
+  return normal
+}
+
+// Radio portrait garments share the same surface sampler so the opening, placket
+// and buttons follow the cloth folds instead of floating over a separate lathe.
+function radioCloth(theta: number, t: number, shoulder: number, outer: boolean, lift = 0) {
+  const rows = [[.32, .32], [.35, .29], [.46, .23], [.70, .10], [.92, -.06],
+    [1.04, -.20], [1.14, -.42], [1.17, -.69], [1.18, -1.0], [1.19, -1.20]]
+  const step = t * (rows.length - 1)
+  const index = Math.min(rows.length - 2, Math.floor(step))
+  const fraction = step - index
+  const [r0, y0] = rows[index], [r1, y1] = rows[index + 1]
+  const r = lerp(r0, r1, fraction)
+  const front = Math.max(0, Math.cos(theta))
+  const lower = smoothstep(.18, .63, t)
+  const seam = Math.cos(theta * 9 + t * 3) * (.012 + .014 * lower) +
+    Math.cos(theta * 17 - t * 7) * .009 * lower
+  const cloth = 1 + seam * smoothstep(.12, .32, t)
+  const radial = (r * cloth + (outer ? .048 : 0) + lift)
+  return new THREE.Vector3(
+    Math.sin(theta) * radial * lerp(1, shoulder, lower),
+    lerp(y0, y1, fraction) + (outer ? .036 : 0) - .09 * front * gauss(t, .12, .15),
+    Math.cos(theta) * radial * lerp(.88, .72, lower) + .048 * front * lower,
+  )
+}
+
+function radioOpening(t: number) { return .49 + .22 * (1 - t) }
+
+function radioGarment(color: THREE.Color, knit: THREE.CanvasTexture, shoulder: number, outer: boolean) {
+  const geometry = paramSurface((u, t) => {
+    const cut = outer ? radioOpening(t) : 0
+    return radioCloth(lerp(cut, 2 * Math.PI - cut, u), t, shoulder, outer)
+  }, 100, 54)
+  const material = new THREE.MeshStandardMaterial({ color, roughness: .86, metalness: 0,
+    side: THREE.DoubleSide, map: knit, normalMap: knitNormal(knit), normalScale: new THREE.Vector2(.55, .55) })
+  return new THREE.Mesh(geometry, material)
 }
 
 function roundedRectShape(w: number, h: number, r: number): THREE.Shape {
@@ -618,7 +738,7 @@ function starShape(radius: number): THREE.Shape {
   return shape
 }
 
-function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMaterial, knit: THREE.CanvasTexture, materials: THREE.MeshStandardMaterial[]): THREE.Group {
+function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMaterial, knit: THREE.CanvasTexture, materials: THREE.MeshStandardMaterial[], radio: boolean): THREE.Group {
   const group = new THREE.Group()
   const { top, outer } = config.outfit
   const shoulder = 1 + config.body.shoulderWidth * 0.0009
@@ -627,7 +747,8 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
   const chest = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), skinMaterial)
   chest.scale.set(0.33, 0.28, 0.24); chest.position.set(0, 0.32, 0.02)
   group.add(chest)
-  const topMesh = garmentLathe(topColor, knit, shoulder)
+  const radioKnit = radio && top === 'knit-round'
+  const topMesh = radioKnit ? radioGarment(topColor, knit, shoulder, false) : garmentLathe(topColor, knit, shoulder)
   topMesh.material.name = 'top'
   group.add(topMesh); materials.push(topMesh.material as THREE.MeshStandardMaterial)
   if (top === 'turtleneck') {
@@ -666,19 +787,26 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
       group.add(button)
     }
   } else if (top === 'sweater' || top === 'knit-round') {
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.315, 0.05, 8, 22), topMesh.material as THREE.MeshStandardMaterial)
-    collar.rotation.x = Math.PI / 2; collar.position.set(0, 0.29, 0)
+    const collar = new THREE.Mesh(radioKnit
+      ? paramSurface((u, v) => radioCloth(u * Math.PI * 2, v * .105, shoulder, false, .012), 72, 8)
+      : new THREE.TorusGeometry(0.315, 0.05, 8, 22), topMesh.material as THREE.MeshStandardMaterial)
+    if (!radioKnit) {
+      collar.rotation.x = Math.PI / 2; collar.position.set(0, 0.29, 0)
+    }
     group.add(collar)
   }
   if (outer !== 'none') {
     const open = outer === 'cardigan' || outer === 'vest'
-    const outerMesh = garmentLathe(outerColor, knit, shoulder * 1.035, 0.04, open ? .43 : 0)
+    const radioCardigan = radio && outer === 'cardigan'
+    const outerMesh = radioCardigan ? radioGarment(outerColor, knit, shoulder, true)
+      : garmentLathe(outerColor, knit, shoulder * 1.035, 0.04, open ? .43 : 0)
     outerMesh.material.name = 'outer'
-    outerMesh.scale.multiplyScalar(1.05)
+    if (!radioCardigan) outerMesh.scale.multiplyScalar(1.05)
     group.add(outerMesh); materials.push(outerMesh.material as THREE.MeshStandardMaterial)
     if (open) {
       for (const side of [-1, 1]) {
         const trim = new THREE.Mesh(paramSurface((u, v) => {
+          if (radioCardigan) return radioCloth(side * (radioOpening(v) + u * .105), v, shoulder, true, .014)
           const radii = [.34, .46, .76, 1.06 * shoulder * 1.035, 1.22 * shoulder * 1.035, 1.13 * shoulder * 1.035, 1.02 * shoulder * 1.035]
           const heights = [.34, .28, .06, -.08, -.38, -.64, -1.01]
           const t = v * (radii.length - 1)
@@ -697,7 +825,10 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
         const button = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 8), buttonMaterial)
         const radius = [1.06, 1.20, 1.12][i] * shoulder * 1.035 * 1.064
         button.scale.z = .45
-        button.position.set(Math.sin(.48) * radius, -.08 - i * .28, Math.cos(.48) * radius * .86 + .018)
+        if (radioCardigan) {
+          const t = .53 + i * .16
+          button.position.copy(radioCloth(radioOpening(t) + .07, t, shoulder, true, .036))
+        } else button.position.set(Math.sin(.48) * radius, -.08 - i * .28, Math.cos(.48) * radius * .86 + .018)
         group.add(button)
       }
     }
@@ -837,7 +968,7 @@ function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: 
   return { group, glasses }
 }
 
-function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.MeshStandardMaterial; hairMaterial: THREE.MeshStandardMaterial; lipMaterial: THREE.MeshStandardMaterial }): {
+function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.MeshStandardMaterial; hairMaterial: THREE.MeshStandardMaterial; lipMaterial: THREE.MeshStandardMaterial }, radioEyes: boolean, reference?: HTMLImageElement): {
   eyes: { group: THREE.Group; gaze: THREE.Group; lid: THREE.Object3D; smileBand: THREE.Object3D }[]
   brows: THREE.Object3D[]
   browMaterial: THREE.MeshStandardMaterial
@@ -853,12 +984,11 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   const ex = 0.30 + eyes.eyeDistance * 0.0010
   const ey = 0.10 + eyes.eyeHeight * 0.0009
   const eyeR = 0.134
-  const radioEyes = config.hair.style === 'radio-waves'
   // 巩膜/虹膜加少量自发光：夜景主题光照弱，避免眼白发灰、眼珠黑成无层次色块
   const whiteMaterial = new THREE.MeshStandardMaterial({ color: radioEyes ? '#ece1d7' : '#fbf9f4', roughness: radioEyes ? .52 : .16, emissive: '#5a564e', emissiveIntensity: radioEyes ? .10 : .55 })
   const irisColor = IRIS_HEX[eyes.iris] ?? IRIS_HEX['dark-brown']
   if (radioEyes) {
-    whiteMaterial.map = radioEyeTexture(irisColor)
+    if (!reference) whiteMaterial.map = radioEyeTexture(irisColor)
     whiteMaterial.name = 'painted_eye'
 
     whiteMaterial.color.set('#ffffff')
@@ -887,7 +1017,15 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
         eyeR * (1.02 - .13 * axis * axis - .12 * lidHeight * lidHeight),
       )
     }, 24, 12) : new THREE.SphereGeometry(eyeR, 26, 20)
-    const eyeball = new THREE.Mesh(eyeGeometry, whiteMaterial)
+    const eyeMaterial = radioEyes && reference ? whiteMaterial.clone() : whiteMaterial
+    if (radioEyes && reference) {
+      eyeMaterial.map = referenceEye(reference, side)
+      eyeMaterial.roughness = .78
+      eyeMaterial.transparent = true
+      eyeMaterial.depthWrite = false
+      eyeMaterial.alphaTest = .01
+    }
+    const eyeball = new THREE.Mesh(eyeGeometry, eyeMaterial)
     eyeball.name = 'eye_surface'
     group.add(eyeball)
     const gaze = new THREE.Group()
@@ -963,11 +1101,12 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   lipGroup.position.set(0, -0.38, 0.685)
   lipGroup.rotation.x = 0.28
   const lipHex = hsl(config.skin.lipTint)
-  const mw = 0.095 * (1 + lips.mouthWidth * 0.0007)
+  const mw = (radioEyes ? .128 : .095) * (1 + lips.mouthWidth * 0.0014)
   const upperMaterial = parts.lipMaterial
   for (const side of [-1, 1]) {
     const upper = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 12), upperMaterial)
-    upper.scale.set(mw * 0.58, 0.026 * (1 + lips.upperLip * 0.0013), 0.026)
+    upper.scale.set(mw * 0.58, (radioEyes ? .018 : .026) * (1 + lips.upperLip * 0.0013), radioEyes ? .018 : .026)
+    upper.userData.lipSide = side
     upper.position.set(side * mw * 0.52, 0.010, 0.004)
     upper.rotation.z = side * (0.16 + lips.cupidsBow * 0.0020)
     lipGroup.add(upper)
@@ -978,7 +1117,8 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   notch.position.set(0, 0.020, 0.006)
   lipGroup.add(notch)
   const lower = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 12), upperMaterial)
-  lower.scale.set(mw * 1.18, 0.030 * (1 + lips.lowerLip * 0.0015), 0.030)
+  lower.scale.set(mw * 1.18, (radioEyes ? .019 : .030) * (1 + lips.lowerLip * 0.0015), radioEyes ? .021 : .030)
+  lower.name = 'lower_lip'
   lower.position.set(0, -0.022, 0.008)
   lipGroup.add(lower)
   const lineMaterial = new THREE.MeshStandardMaterial({ color: darken(skinHex, .45), roughness: .5 })
@@ -989,7 +1129,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   lipGroup.add(mouthLine)
   const blushDiscs: THREE.Mesh[] = []
   const blushOpacity = clamp(skin.blush * 0.007, 0, .65)
-  if (blushOpacity > 0.02 && config.hair.style !== 'radio-waves') {
+  if (blushOpacity > 0.02 && !radioEyes) {
     const blushMaterial = new THREE.MeshStandardMaterial({ color: '#f0958c', transparent: true, opacity: blushOpacity, roughness: .8 })
     for (const side of [-1, 1]) {
       const disc = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), blushMaterial)
@@ -1034,9 +1174,9 @@ function enableShadows(root: THREE.Object3D) {
     mesh.receiveShadow = true
   })
 }
-function buildAvatar(config: AvatarConfigV2): { root: THREE.Group; parts: AvatarParts } {
+function buildAvatar(config: AvatarConfigV2, radio = config.hair.style === 'radio-waves', reference?: HTMLImageElement): { root: THREE.Group; parts: AvatarParts } {
   const root = new THREE.Group()
-  const knit = knitTexture(config.hair.style === 'radio-waves')
+  const knit = knitTexture(radio)
   const skinHex = hslToHex(config.skin.tone)
   const skinMaterial = new THREE.MeshPhysicalMaterial({
     color: skinHex, roughness: .68, metalness: 0,
@@ -1044,8 +1184,10 @@ function buildAvatar(config: AvatarConfigV2): { root: THREE.Group; parts: Avatar
     // 暖红自发光底：冷色主题光下肤色仍有血色，不至发灰发白
     emissive: '#4a2e26', emissiveIntensity: .07,
   })
+  const strands = strandTexture()
   const hairMaterial = new THREE.MeshStandardMaterial({
-    color: hsl(config.hair.color), roughness: .58, metalness: .01, side: THREE.DoubleSide, map: strandTexture(),
+    color: hsl(config.hair.color), roughness: radio ? .69 : .58, metalness: .01, side: THREE.DoubleSide, map: strands,
+    ...(radio && { normalMap: knitNormal(strands), normalScale: new THREE.Vector2(.32, .32) }),
   })
   hairMaterial.name = 'hair'
   const lipMaterial = new THREE.MeshStandardMaterial({
@@ -1058,13 +1200,13 @@ function buildAvatar(config: AvatarConfigV2): { root: THREE.Group; parts: Avatar
     bridge: config.nose.bridge, bridgeWidth: config.nose.bridgeWidth, tip: config.nose.tip,
     ala: config.nose.ala, noseLength: config.nose.noseLength,
     eyeDistance: config.eyes.eyeDistance, eyeHeight: config.eyes.eyeHeight, eyeSize: config.eyes.eyeSize,
-    radio: config.hair.style === 'radio-waves',
+    radio,
   }
   const head = new THREE.Group()
   head.position.y = 0
   head.scale.setScalar(0.90)
   const faceMaterial = skinMaterial.clone()
-  faceMaterial.vertexColors = config.hair.style === 'radio-waves'
+  faceMaterial.vertexColors = radio
   const headMesh = new THREE.Mesh(headGeometry(headPicks), faceMaterial)
   if (faceMaterial.vertexColors) tintFace(headMesh.geometry, config.skin.blush)
   headMesh.userData.pick = 'face'
@@ -1078,7 +1220,7 @@ function buildAvatar(config: AvatarConfigV2): { root: THREE.Group; parts: Avatar
     ear.userData.pick = 'face'
     head.add(ear)
   }
-  const features = buildFaceFeatures(config, { skinMaterial, hairMaterial, lipMaterial })
+  const features = buildFaceFeatures(config, { skinMaterial, hairMaterial, lipMaterial }, radio, reference)
   for (const entry of features.eyes) {
     entry.group.traverse(node => { node.userData.pick = 'eyes' })
     head.add(entry.group)
@@ -1106,7 +1248,7 @@ function buildAvatar(config: AvatarConfigV2): { root: THREE.Group; parts: Avatar
   root.add(neck)
   const bust = new THREE.Group()
   bust.position.y = -1.26
-  bust.add(buildBust(config, skinMaterial, knit, outfitMaterials))
+  bust.add(buildBust(config, skinMaterial, knit, outfitMaterials, radio))
   bust.traverse(node => { if (!node.userData.pick) node.userData.pick = 'outfit' })
   root.add(bust)
   const parts: AvatarParts = {
@@ -1123,12 +1265,14 @@ function buildAvatar(config: AvatarConfigV2): { root: THREE.Group; parts: Avatar
   return { root, parts }
 }
 
-export function buildSculptAsset(config: AvatarConfigV2, { blink = false } = {}): THREE.Group {
-  const { root, parts } = buildAvatar(config)
+export function buildSculptAsset(config: AvatarConfigV2, { blink = false, reference }: {
+  blink?: boolean; reference?: HTMLImageElement
+} = {}): THREE.Group {
+  const { root, parts } = buildAvatar(config, true, reference)
   if (blink) for (const eye of parts.eyeGroups) {
     eye.lid.rotation.x = 1.31
     const surface = eye.group.getObjectByName('eye_surface')
-    if (surface && config.hair.style === 'radio-waves') surface.scale.y = .04
+    if (surface) surface.scale.y = .04
   }
   return root
 }
@@ -1141,7 +1285,7 @@ function applyFeatures(parts: AvatarParts, config: AvatarConfigV2) {
     bridge: config.nose.bridge, bridgeWidth: config.nose.bridgeWidth, tip: config.nose.tip,
     ala: config.nose.ala, noseLength: config.nose.noseLength,
     eyeDistance: config.eyes.eyeDistance, eyeHeight: config.eyes.eyeHeight, eyeSize: config.eyes.eyeSize,
-    radio: config.hair.style === 'radio-waves',
+    radio: parts.headBaseP.radio,
   }
   const geometry = parts.headMesh.geometry as THREE.SphereGeometry
   const position = geometry.attributes.position as THREE.BufferAttribute
@@ -1174,11 +1318,27 @@ function applyFeatures(parts: AvatarParts, config: AvatarConfigV2) {
     const side = index === 0 ? -1 : 1
     const entry = parts.eyeGroups[index]
     const depth = p.radio ? .51 : .8
-    const inset = p.radio ? .049 : .062
-    entry.group.position.set(side * ex, ey, surfaceZ(side * ex, ey, p.radio ? .025 : .07) - inset * eyeScale)
+    const inset = p.radio ? .031 : .062
+    entry.group.position.set(side * ex, ey, surfaceZ(side * ex, ey, p.radio ? .041 : .07) - inset * eyeScale)
     entry.group.scale.set(eyeScale * (p.radio ? 1.13 : 1), eyeScale * (p.radio ? .61 : .69), eyeScale * depth)
-    entry.group.rotation.y = p.radio ? side * .19 : 0
+    entry.group.rotation.y = 0
     entry.group.rotation.z = -side * eyes.eyeTilt * 0.0022
+    const eyeSurface = entry.group.getObjectByName('eye_surface')
+    if (p.radio && eyeSurface instanceof THREE.Mesh) {
+      const vertices = eyeSurface.geometry.attributes.position
+      const cos = Math.cos(entry.group.rotation.z), sin = Math.sin(entry.group.rotation.z)
+      for (let vertex = 0; vertex < vertices.count; vertex++) {
+        const localX = vertices.getX(vertex) * entry.group.scale.x
+        const localY = vertices.getY(vertex) * entry.group.scale.y
+        const x = entry.group.position.x + localX * cos - localY * sin
+        const y = entry.group.position.y + localX * sin + localY * cos
+        const depth = frontDepthAt(x, y, p) + .006 + .009 * gauss(localX, 0, .11)
+        vertices.setZ(vertex, (depth - entry.group.position.z) / entry.group.scale.z)
+      }
+      vertices.needsUpdate = true
+      eyeSurface.geometry.computeVertexNormals()
+      eyeSurface.geometry.computeBoundingSphere()
+    }
     const smileMesh = entry.smileBand as THREE.Mesh
     const material = smileMesh.material as THREE.MeshStandardMaterial
     material.opacity = clamp(eyes.smileBand * 0.008, 0, .8)
@@ -1215,7 +1375,14 @@ function applyFeatures(parts: AvatarParts, config: AvatarConfigV2) {
   }
   // 嘴角曲线随 corner 参数重建（14 段小管，成本可忽略）
   const cornerY = config.lips.corner * 0.00046
-  const mw = 0.095 * (1 + config.lips.mouthWidth * 0.0007)
+  const mw = (p.radio ? .128 : .095) * (1 + config.lips.mouthWidth * .0014)
+  for (const lip of parts.lipGroup.children) {
+    if (lip.name === 'lower_lip') lip.scale.x = mw * 1.18
+    if (lip.userData.lipSide) {
+      lip.scale.x = mw * .58
+      lip.position.x = lip.userData.lipSide * mw * .52
+    }
+  }
   const oldGeometry = parts.mouthLine.geometry
   parts.mouthLine.geometry = new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(-mw, 0.004, 0.020), new THREE.Vector3(0, cornerY, 0.023), new THREE.Vector3(mw, 0.004, 0.020),
@@ -1261,15 +1428,23 @@ export class AvatarEngine {
   private config: AvatarConfigV2
   private theme: EngineTheme
   private reducedMotion: boolean
+  private radioPortrait: boolean
+  private portraitReference?: HTMLImageElement
   private onPick?: (region: PickRegion) => void
   private disposed = false
 
-  constructor(container: HTMLElement, config: AvatarConfigV2, options: { theme?: EngineTheme; onPick?: (region: PickRegion) => void; reducedMotion?: boolean } = {}) {
+  constructor(container: HTMLElement, config: AvatarConfigV2, options: { theme?: EngineTheme; onPick?: (region: PickRegion) => void; reducedMotion?: boolean; radioPortrait?: boolean; portraitReference?: HTMLImageElement } = {}) {
     this.container = container
     this.config = config
     this.theme = options.theme ?? 'night'
     this.onPick = options.onPick
     this.reducedMotion = options.reducedMotion ?? false
+    this.radioPortrait = options.radioPortrait ?? config.hair.style === 'radio-waves'
+    this.portraitReference = options.portraitReference
+    if (this.radioPortrait) {
+      this.yaw = this.yawTarget = -.78
+      this.distance = this.distanceTarget = 5.55
+    }
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -1284,7 +1459,7 @@ export class AvatarEngine {
     this.scene.add(this.rig)
     this.scene.add(this.lights)
     this.applyTheme(this.theme)
-    const built = buildAvatar(config)
+    const built = buildAvatar(config, this.radioPortrait, this.portraitReference)
     this.parts = built.parts
     this.applyStyleTags()
     this.rig.add(built.root)
@@ -1358,7 +1533,7 @@ export class AvatarEngine {
     const old = this.parts.root
     this.rig.remove(old)
     disposeDeep(old)
-    const built = buildAvatar(this.config)
+    const built = buildAvatar(this.config, this.radioPortrait, this.portraitReference)
     this.parts = built.parts
     this.applyStyleTags()
     this.rig.add(built.root)

@@ -729,6 +729,10 @@ test('3D 捏捏与插画配置分别保存，造型权限与会话隔离', async
   const assetVersion = 'lin-zhou-radio-v1'
   assert.equal((await request('avatar/sculpt/pack1', { config: sculpt, assetVersion }, cookie, 'PUT')).status, 200)
   assert.equal((await request('avatar/sculpt/pack1', null, cookie)).json().assetVersion, assetVersion)
+  assert.equal((await request('avatar/sculpt/pack1', { config: sculpt, assetVersion: 'lin-zhou-radio-v3' }, cookie, 'PUT')).status, 200)
+  const upgraded = (await request('avatar/sculpt/pack1', null, cookie)).json()
+  assert.equal(upgraded.assetVersion, 'lin-zhou-radio-v3')
+  assert.equal(upgraded.config.face.faceWidth, 34)
   assert.equal((await request('avatar/sculpt/pack1', { config: sculpt, assetVersion: 'other' }, cookie, 'PUT')).status, 400)
   assert.equal((await request('avatar/sculpt/pack1', null, other)).json().config, null)
   await request('avatar', { config: { ...sculpt, face: { faceWidth: -24 } } }, other, 'PUT')

@@ -129,11 +129,11 @@ export class TurnaroundModel {
 
   static async mount(host: HTMLElement, url: string) {
     const texture = await new TextureLoader().loadAsync(url)
-    try { return new TurnaroundModel(host, texture) }
+    try { return new TurnaroundModel(host, texture, url.includes('jacket-v1')) }
     catch (error) { texture.dispose(); throw error }
   }
 
-  private constructor(private host: HTMLElement, texture: Awaited<ReturnType<TextureLoader['loadAsync']>>) {
+  private constructor(private host: HTMLElement, texture: Awaited<ReturnType<TextureLoader['loadAsync']>>, coolJacket: boolean) {
     const cutout = matteAtlas(texture.image)
     this.aspect = cutout.width / (cutout.height * 4)
     const atlas = new CanvasTexture(cutout)
@@ -142,7 +142,7 @@ export class TurnaroundModel {
     const geometry = buildSurface(spansFromImage(cutout), this.aspect)
     const material = new ShaderMaterial({
       uniforms: {
-        atlas: { value: atlas }, ratio: { value: this.aspect }, view: { value: 0 },
+        atlas: { value: atlas }, ratio: { value: this.aspect }, view: { value: 0 }, coolJacket: { value: Number(coolJacket) },
         face: { value: 0 }, jaw: { value: 0 }, eyes: { value: 0 },
         distance: { value: 0 }, nose: { value: 0 }, mouth: { value: 0 },
         cheeks: { value: 0 }, chin: { value: 0 }, noseLength: { value: 0 }, mouthWidth: { value: 0 },
@@ -183,7 +183,7 @@ export class TurnaroundModel {
       `,
       fragmentShader: `
         uniform sampler2D atlas;
-        uniform float ratio, view;
+        uniform float ratio, view, coolJacket;
         uniform vec3 hairTint, shirtTint, jacketTint;
         varying vec3 rest;
         vec4 sampleView(float panel, float theta, vec3 position) {
@@ -196,7 +196,7 @@ export class TurnaroundModel {
           float hair = smoothstep(.03, .18, rest.y) * (1. - smoothstep(.085, .23, luma)) *
             smoothstep(.005, .032, warmth);
           float clothing = 1. - smoothstep(-.31, -.07, rest.y);
-          float whiteKnit = 1. - smoothstep(.235, .32, warmth);
+          float whiteKnit = mix(1. - smoothstep(.235, .32, warmth), smoothstep(.035, .115, warmth), coolJacket);
           // Keep the neckline and visible skin outside the garment tints.
           float neckline = smoothstep(.15, .47, abs(screenX)) + (1. - smoothstep(-.32, -.13, rest.y));
           clothing *= clamp(neckline, 0., 1.);

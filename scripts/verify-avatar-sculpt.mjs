@@ -16,6 +16,34 @@ async function enter(page, fresh = true) {
   await openSculpt(page)
 }
 
+async function compareView(canvas, panel, url) {
+  return canvas.evaluate(async (rendered, { panel, url }) => {
+        const atlas = new Image()
+        atlas.src = url
+        await atlas.decode()
+        const comparison = document.createElement('canvas')
+        comparison.width = rendered.width
+        comparison.height = rendered.height
+        const ctx = comparison.getContext('2d')
+        ctx.drawImage(rendered, 0, 0)
+        const left = ctx.getImageData(0, 0, comparison.width, comparison.height).data
+        ctx.clearRect(0, 0, comparison.width, comparison.height)
+        const sourceWidth = atlas.naturalWidth / 4
+        const scale = Math.min(comparison.width / sourceWidth, comparison.height / atlas.naturalHeight)
+        const w = sourceWidth * scale, h = atlas.naturalHeight * scale
+        ctx.drawImage(atlas, panel * sourceWidth, 0, sourceWidth, atlas.naturalHeight,
+          (comparison.width - w) / 2, (comparison.height - h) / 2, w, h)
+        const right = ctx.getImageData(0, 0, comparison.width, comparison.height).data
+        let error = 0, count = 0
+        for (let i = 0; i < left.length; i += 4) {
+          if (left[i + 3] < 248 || right[i + 3] < 248) continue
+          for (let c = 0; c < 3; c++) error += Math.abs(left[i + c] - right[i + c])
+          count++
+        }
+        return { error: error / (3 * count), coverage: count / (w * h) }
+  }, { panel, url })
+}
+
 const browser = await chromium.launch({ ...settings, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
 try {
   for (const width of [320, 390]) {
@@ -68,31 +96,7 @@ try {
       await page.getByRole('img', { name: angle + '设定参考' }).waitFor()
       renderedAngles.add(await derived.evaluate(element => element.toDataURL()))
       const index = ['正面', '45°', '侧面', '背面'].indexOf(angle)
-      const fit = await derived.evaluate(async (rendered, panel) => {
-        const atlas = new Image()
-        atlas.src = 'avatar-models/lin-zhou-radio-reference-v1.png'
-        await atlas.decode()
-        const comparison = document.createElement('canvas')
-        comparison.width = rendered.width
-        comparison.height = rendered.height
-        const ctx = comparison.getContext('2d')
-        ctx.drawImage(rendered, 0, 0)
-        const left = ctx.getImageData(0, 0, comparison.width, comparison.height).data
-        ctx.clearRect(0, 0, comparison.width, comparison.height)
-        const sourceWidth = atlas.naturalWidth / 4
-        const scale = Math.min(comparison.width / sourceWidth, comparison.height / atlas.naturalHeight)
-        const w = sourceWidth * scale, h = atlas.naturalHeight * scale
-        ctx.drawImage(atlas, panel * sourceWidth, 0, sourceWidth, atlas.naturalHeight,
-          (comparison.width - w) / 2, (comparison.height - h) / 2, w, h)
-        const right = ctx.getImageData(0, 0, comparison.width, comparison.height).data
-        let error = 0, count = 0
-        for (let i = 0; i < left.length; i += 4) {
-          if (left[i + 3] < 248 || right[i + 3] < 248) continue
-          for (let c = 0; c < 3; c++) error += Math.abs(left[i + c] - right[i + c])
-          count++
-        }
-        return { error: error / (3 * count), coverage: count / (w * h) }
-      }, index)
+      const fit = await compareView(derived, index, 'avatar-models/lin-zhou-radio-reference-v1.png')
       assert.ok(fit.coverage > .35, angle + '有足够的可见网格纹理覆盖')
       assert.ok(fit.error < 8, angle + '平均 RGB 差异: ' + fit.error)
       console.log('Multiview fit:', width, angle, fit.error.toFixed(2), 'coverage', fit.coverage.toFixed(2))
@@ -103,6 +107,37 @@ try {
     }
     assert.equal(renderedAngles.size, 4)
     await page.getByRole('button', { name: '角色 3D', exact: true }).click()
+    assert.equal(await derived.count(), 1)
+    await page.getByRole('button', { name: '自由换装', exact: true }).click()
+    assert.equal(await derived.count(), 1)
+    await page.getByRole('button', { name: '45°', exact: true }).click()
+    const cardigan = await snapshot()
+    await page.getByRole('combobox', { name: '外套款式', exact: true }).selectOption('jacket')
+    await page.waitForFunction(previous => document.querySelector('canvas[data-preview=turnaround]')?.toDataURL() !== previous &&
+      !document.querySelector('fieldset[disabled]'), cardigan)
+    const longJacket = await snapshot()
+    await hairstyle.selectOption('short-clean')
+    await page.waitForFunction(previous => document.querySelector('canvas[data-preview=turnaround]')?.toDataURL() !== previous &&
+      !document.querySelector('fieldset[disabled]'), longJacket)
+    assert.match(await page.getByRole('img', { name: '45°设定参考' }).getAttribute('style'), /short-jacket/)
+    for (const [index, angle] of ['正面', '45°', '侧面', '背面'].entries()) {
+      await page.getByRole('button', { name: angle, exact: true }).click()
+      const fit = await compareView(derived, index, 'avatar-models/lin-zhou-radio-short-jacket-v1.png')
+      assert.ok(fit.coverage > .35 && fit.error < 8, '夹克贴合 ' + angle + '：' + JSON.stringify(fit))
+      console.log('Jacket fit:', width, angle, fit.error.toFixed(2), 'coverage', fit.coverage.toFixed(2))
+    }
+    await page.getByRole('button', { name: '45°', exact: true }).click()
+    if (process.env.UI_SCREENSHOTS && width === 390) {
+      await page.locator('.sculpt-stage').screenshot({ path: process.env.UI_SCREENSHOTS + '/自由换装-短发夹克.png' })
+    }
+    await page.getByRole('button', { name: '保存 3D 造型', exact: true }).click()
+    await page.getByText('3D 造型已保存。').waitFor()
+    const jacketSaved = await (await page.request.get(new URL('/api/avatar/sculpt/pack1', base).href)).json()
+    assert.equal(jacketSaved.config.hair.style, 'short-clean')
+    assert.equal(jacketSaved.config.outfit.outer, 'jacket')
+    await page.getByRole('button', { name: '还原造型预设' }).click()
+    await page.getByText('其他预览与部件', { exact: true }).click()
+    await page.getByRole('button', { name: '完整角色网格', exact: true }).click()
     const pilot = page.locator('canvas[data-preview=glb]')
     await pilot.waitFor()
     const pilotSlider = page.getByRole('slider', { name: '脸宽', exact: true })
@@ -179,14 +214,15 @@ try {
     await page.waitForTimeout(450)
     const other = await canvas.evaluate(element => element.toDataURL())
     assert.notEqual(side, other, 'WebGL 应渲染不同角度')
-    await page.getByRole('button', { name: '自由换装', exact: true }).click()
+    await page.getByRole('button', { name: '全组件换装', exact: true }).click()
     await page.getByRole('combobox', { name: '发型' }).selectOption('ponytail')
     await page.getByRole('button', { name: '保存 3D 造型', exact: true }).click()
     await page.getByText('3D 造型已保存。').waitFor()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
     await enter(page, false)
     await page.waitForFunction(() => document.querySelector('.sculpt-studio input[type=range]')?.value === '60')
-    await page.getByRole('button', { name: '自由换装', exact: true }).click()
+    await page.getByText('其他预览与部件', { exact: true }).click()
+    await page.getByRole('button', { name: '全组件换装', exact: true }).click()
     assert.equal(await page.getByRole('combobox', { name: '发型' }).inputValue(), 'ponytail')
     await page.getByRole('button', { name: '返回插画', exact: true }).click()
     await page.locator('.av25-house-stage').waitFor()
