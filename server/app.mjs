@@ -5,6 +5,7 @@ import { createAccess, ControlError } from './access.mjs'
 import { createAnalytics } from './analytics.mjs'
 import { characters, defaultCharacterId, characterById, summarizeCharacter } from './characters.js'
 import { createFeatures } from './features.mjs'
+import { createInteractions } from './interactions.mjs'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
@@ -111,6 +112,19 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
       ? [title, text] : null
   }
 
+  function saveCard(threadId, sourceId, title, text) {
+    const now = clock().toISOString()
+    const saved = db.prepare('INSERT INTO cards VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(threadId, sourceMessageId) DO NOTHING')
+      .run(randomUUID(), threadId, sourceId, title, text, now, now)
+    const { id } = db.prepare('SELECT id FROM cards WHERE threadId = ? AND sourceMessageId = ?').get(threadId, sourceId)
+    return { card: findCard.get(threadId, id), created: Boolean(saved.changes) }
+  }
+  function awardCard(threadId, key) {
+    analytics.record(key, 'card_save')
+    features.award(threadId, 5)
+  }
+  const handleInteraction = createInteractions(db, { clock, insertMessage: (...args) => insert.run(...args), saveCard, awardCard, analytics })
+
   const fallbackSummary = content => ({
     title: Array.from(content.trim().replace(/\s+/g, ' ')).slice(0, 24).join(''),
     body: Array.from(content.match(/[^。！？!?\n]+[。！？!?]*/g)?.slice(0, 3).join('') || content).slice(0, 1000).join(''),
@@ -189,6 +203,7 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
     let timedOut = false
     let timer
     try {
+      const memoryAtSend = features.memorySetting(threadId)
       const model = Promise.resolve().then(() => {
         // Persona follows the thread's character; unknown characters fall back to 林舟.
         const characterId = threadCharacter.get(threadId)?.characterId
@@ -226,19 +241,21 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
       ])
       db.exec('BEGIN')
       try {
+        const firstReply = !db.prepare("SELECT 1 FROM messages WHERE threadId = ? AND role = 'assistant' AND requestId IS NOT NULL LIMIT 1").get(threadId)
         const assistantId = randomUUID()
         insert.run(assistantId, threadId, 'assistant', content, requestId, 'complete', card?.id ?? null, new Date().toISOString())
         recordActivity.run(assistantId, context.length)
         for (const cardId of cardIds) recordDependency.run(assistantId, cardId)
         status.run('complete', user.id)
+        if (firstReply) analytics.record(key, 'first_reply')
         db.exec('COMMIT')
       } catch (error) {
         db.exec('ROLLBACK')
         throw error
       }
       // M4 记忆提取：回复完成后异步提取（fire-and-forget，不阻塞响应，永不抛错）。
-      if (typeof features.remember === 'function') {
-        void Promise.resolve(features.remember({ key }, threadId, user.content, user.id)).catch(() => {})
+      if (!memoryAtSend.paused) {
+        void features.remember({ key }, threadId, user.content, user.id, memoryAtSend.version)
       }
       return true
     } catch {
@@ -297,6 +314,7 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
         try {
           db.prepare('INSERT INTO visitors VALUES (?, ?, ?)').run(visitor, now, now)
           authorization.redeem(visitor, admission.inviteToken)
+          if (authorization.controlled) analytics.record(visitor, 'invite_redeemed')
           db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(threadId, visitor, selectedCharacter, now)
           insert.run(randomUUID(), threadId, 'assistant', characterById(selectedCharacter).opening, null, 'complete', null, now)
           db.exec('COMMIT')
@@ -328,6 +346,13 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
       } catch {
         return json(response, 503, {})
       }
+    }
+    if (url.pathname === '/api/interactions') {
+      if (!threadId) return json(response, 403, { error: '请先确认成年' })
+      const body = request.method === 'POST' ? await readBody(request) : null
+      if (findThread.get(key)?.id !== threadId) return json(response, 404, {})
+      const handled = handleInteraction({ method: request.method, body, threadId, characterId: threadRow.characterId, key })
+      return json(response, handled.status, handled.data)
     }
     // 陪伴功能路由（羁绊/心情/朋友圈/形象/信箱/愿望/纪念日/礼物/生活服务）
     if (/^\/api\/(bond|mood|home|moments|avatar|services|letters|anniversaries|wishes|gifts|memories|feedback)(\/|$)/.test(url.pathname)) {
@@ -403,15 +428,9 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
       }
       const fields = cardFields(body)
       if (!fields) return json(response, 400, { error: '请输入标题和正文' })
-      const now = new Date().toISOString()
-      const saved = db.prepare('INSERT INTO cards VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(threadId, sourceMessageId) DO NOTHING')
-        .run(randomUUID(), threadId, sourceId, ...fields, now, now)
-      if (saved.changes) {
-        analytics.record(key, 'card_save')
-        features.award(threadId, 5)
-      }
-      const { id } = db.prepare('SELECT id FROM cards WHERE threadId = ? AND sourceMessageId = ?').get(threadId, sourceId)
-      return json(response, 200, { card: findCard.get(threadId, id) })
+        const saved = saveCard(threadId, sourceId, ...fields)
+      if (saved.created) awardCard(threadId, key)
+      return json(response, 200, { card: saved.card })
     }
     const { requestId, sourceCardId } = body ?? {}
     const content = typeof body?.text === 'string' ? body.text.trim() : ''
@@ -423,6 +442,7 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
     if (sourceCardId != null && !card) return json(response, 404, { error: '经历卡已不可用，可移除引用后继续发送' })
     let user = prior.get(threadId, 'user', requestId)
     if (user && (user.content !== content || user.sourceCardId !== (sourceCardId ?? null))) return json(response, 409, { error: '请求编号已被使用' })
+    if (user) analytics.record(key, 'message_retry')
     if (prior.get(threadId, 'assistant', requestId)) return json(response, 200, { messages: history.all(threadId) })
     let job = pending.get(threadId)
     if (job && job.requestId !== requestId) return json(response, 409, { error: '林舟正在回复' })
@@ -435,12 +455,17 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
         attempt = usage.reserve(subject, authorization.controlled ? authorization.digest(requestId) : requestId)
         if (!user) {
           fresh = true
-          const firstSend = !db.prepare("SELECT 1 FROM messages WHERE threadId = ? AND role = 'user' LIMIT 1").get(threadId)
+          const firstSend = !db.prepare("SELECT 1 FROM messages WHERE threadId = ? AND role = 'user' AND requestId IS NOT NULL LIMIT 1").get(threadId)
           user = { id: randomUUID(), content }
           insert.run(user.id, threadId, 'user', content, requestId, 'pending', sourceCardId ?? null, new Date().toISOString())
           if (firstSend) analytics.record(key, 'first_send')
           analytics.record(key, 'send')
-          if (card) analytics.record(key, 'card_send')
+          if (card) {
+            analytics.record(key, 'card_send')
+            if (db.prepare('SELECT 1 FROM activities WHERE threadId = ? AND id = ?').get(threadId, card.sourceMessageId)) {
+              analytics.record(key, 'interaction_card_send')
+            }
+          }
         } else status.run('pending', user.id)
       })
       if (fresh) features.award(threadId, card ? 3 : 2)

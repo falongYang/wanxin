@@ -5,6 +5,7 @@ import { CHARACTER_PACKS, coerceV3, defaultConfigV3, isCharacterId, type AvatarC
 import { renderPackSnapshot, type AtmosphereKey } from './avatar2d'
 import { ServicesScreen, detectServiceHint, fetchServices, openService, type ServiceItem } from './services'
 import { RitualsScreen } from './rituals'
+import { InteractionScreen, MessageReaction, type InteractionState, type Reaction } from './interactions'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -106,7 +107,7 @@ function ConversationDrawer({ messages, busy, togglePin, jumpToMessage, drawer, 
   messages: Message[]
   busy: boolean
   togglePin: (message: Message) => void
-  jumpToMessage: (id: string) => void
+  jumpToMessage: (id: string, button: HTMLButtonElement) => void
   drawer: React.RefObject<HTMLDetailsElement | null>
   searchInput: React.RefObject<HTMLInputElement | null>
   restoreMenuFocus: () => void
@@ -142,10 +143,7 @@ function ConversationDrawer({ messages, busy, togglePin, jumpToMessage, drawer, 
           const after = Array.from(message.content.slice(match ? match.index + match[0].length : 0))
           const tailLength = match ? 36 : 100
           return <li key={message.id}>
-            <button type="button" onClick={() => {
-              if (drawer.current) drawer.current.open = false
-              jumpToMessage(message.id)
-            }}>{before.length > 24 && '…'}{before.slice(-24).join('')}{match && <mark>{match[0]}</mark>}
+            <button type="button" onClick={event => jumpToMessage(message.id, event.currentTarget)}>{before.length > 24 && '…'}{before.slice(-24).join('')}{match && <mark>{match[0]}</mark>}
               {after.slice(0, tailLength).join('')}{after.length > tailLength && '…'}</button>
             <button type="button" disabled={busy} onClick={() => togglePin(message)}>
               {message.pinned ? '取消置顶' : '置顶'}
@@ -190,8 +188,18 @@ const THEMES: { id: ThemeId; name: string; hint: string; swatch: [string, string
 ]
 
 function App() {
-  const [screen, setScreen] = useState<'loading' | 'gate' | 'discover' | 'chat' | 'cards' | 'card' | 'me' | 'moments' | 'avatar' | 'services' | 'rituals'>('loading')
+  const [screen, setScreen] = useState<'loading' | 'gate' | 'discover' | 'chat' | 'cards' | 'card' | 'me' | 'moments' | 'avatar' | 'services' | 'rituals' | 'interactions'>('loading')
   const [messages, setMessages] = useState<Message[]>([])
+  const [interactionReturn, setInteractionReturn] = useState<'chat' | 'discover'>('chat')
+  const [reactions, setReactions] = useState<Record<string, Reaction>>({})
+  const [reactionBusy, setReactionBusy] = useState(false)
+  useEffect(() => {
+    if (screen !== 'chat') return
+    let active = true
+    void api<InteractionState>('interactions').then(state => { if (active) setReactions(state.reactions) }).catch(() => {})
+    return () => { active = false }
+  }, [screen])
+
   const [draft, setDraft] = useState('')
   const [queue, setQueue] = useState<QueuedMessage[]>([])
   const [editing, setEditing] = useState<string | null>(null)
@@ -245,12 +253,16 @@ function App() {
   const menuTrigger = useRef<HTMLButtonElement | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const voiceRecognition = useRef<{ stop?: () => void; abort?: () => void } | null>(null)
-  const bottom = useRef<HTMLDivElement>(null)
+  const chatHistory = useRef<HTMLElement>(null)
+  const followingLatest = useRef(true)
+  const [showLatest, setShowLatest] = useState(false)
+  const [hasSearchReturn, setHasSearchReturn] = useState(false)
+  const searchReturn = useRef<{ button: HTMLButtonElement; listTop: number } | null>(null)
   const sending = useRef(false)
   const [listening, setListening] = useState(false)
   const [bond, setBond] = useState<Bond | null>(null)
   const [home, setHome] = useState<Home | null>(null)
-  const [avatarRaw, setAvatarRaw] = useState<Record<string, unknown> | null>(null)
+  const [avatarRaw, setAvatarRaw] = useState<Record<string, unknown> | null>()
   const [avatarImage, setAvatarImage] = useState<string | null>(null)
   const [defaultShots, setDefaultShots] = useState<Record<string, string>>({})
   const [services, setServices] = useState<ServiceItem[]>([])
@@ -285,7 +297,7 @@ function App() {
       setScreen(session.threadId ? 'discover' : 'gate')
       if (session.threadId) {
         void api<{ config: Record<string, unknown> | null }>('avatar')
-          .then(({ config }) => setAvatarRaw(config)).catch(() => {})
+          .then(({ config }) => setAvatarRaw(config)).catch(() => setAvatarRaw(null))
         void fetchServices(api).then(setServices).catch(() => {})
       }
     } catch {
@@ -294,21 +306,24 @@ function App() {
   }
 
   useEffect(() => { void load() }, [])
-  // 全站头像：形象或主题变化后重新合成插画快照（带缓存）
+  // 仅为展示头像的页面生成快照。
+  const avatarReady = avatarRaw !== undefined
+  const showAvatarSnapshot = avatarReady && (screen === 'discover' || screen === 'chat' || screen === 'me' || screen === 'moments')
   useEffect(() => {
+    const cid = character?.id
+    if (!showAvatarSnapshot || !isCharacterId(cid)) return
     let active = true
     const timer = window.setTimeout(() => {
-      const cid = isCharacterId(character?.id) ? character.id : 'lin-zhou'
       const pack = CHARACTER_PACKS[cid].find(p => p.id === avatarV3.packId) ?? CHARACTER_PACKS[cid][0]
       void renderPackSnapshot(pack, avatarV3, 256, theme as AtmosphereKey).then(url => {
         if (active && url) setAvatarImage(url)
       })
     }, 160)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [avatarV3, theme, character?.id])
+  }, [avatarV3, theme, character?.id, showAvatarSnapshot])
   // 门页三角色默认形象快照（按角色 + 主题缓存）
   useEffect(() => {
-    if (!characters.length) return
+    if (screen !== 'gate' || !characters.length) return
     let active = true
     void Promise.all(characters.map(async item => {
       if (!isCharacterId(item.id)) return [item.id, ''] as const
@@ -319,21 +334,62 @@ function App() {
       if (active) setDefaultShots(Object.fromEntries(entries.filter(([, url]) => url)))
     })
     return () => { active = false }
-  }, [characters, theme])
+  }, [characters, theme, screen])
   const avatarNode = (size: number, glow = false) => avatarImage
     ? <img className={'avatar av3-photo' + (glow ? ' glow' : '')} src={avatarImage} width={size} height={size} alt="" aria-hidden="true" />
     : <Avatar config={CHARACTER_DEFAULT_AVATAR[character?.id ?? 'lin-zhou'] ?? FALLBACK_AVATAR} size={size} glow={glow} />
+  function trackChatPosition() {
+    const history = chatHistory.current
+    if (!history) return
+    const atLatest = history.scrollHeight - history.clientHeight - history.scrollTop < 36
+    followingLatest.current = atLatest
+    setShowLatest(!atLatest)
+  }
+
+  function scrollToLatest() {
+    followingLatest.current = true
+    setShowLatest(false)
+    if (chatHistory.current) chatHistory.current.scrollTop = chatHistory.current.scrollHeight
+  }
+
+  function jumpFromSearch(id: string, button: HTMLButtonElement) {
+    searchReturn.current = { button, listTop: button.closest('ul')?.scrollTop ?? 0 }
+    setHasSearchReturn(true)
+    if (conversationDrawer.current) conversationDrawer.current.open = false
+    setSourceTarget(id)
+  }
+
+  function returnToSearch() {
+    const saved = searchReturn.current
+    if (!conversationDrawer.current || !saved) return
+    conversationDrawer.current.open = true
+    if (saved.button.isConnected) {
+      const list = saved.button.closest('ul')
+      if (list) list.scrollTop = saved.listTop
+      saved.button.focus({ preventScroll: true })
+    } else conversationSearch.current?.focus()
+  }
+
+  function closeSearchReturn() {
+    searchReturn.current = null
+    setHasSearchReturn(false)
+  }
+
   useEffect(() => {
-    if (screen !== 'chat') return
+    if (screen !== 'chat' || !chatHistory.current) return
     if (sourceTarget) {
       const element = document.getElementById('message-' + sourceTarget)
       if (element) {
-        element.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+        const history = chatHistory.current
+        const bubble = element.getBoundingClientRect()
+        const viewport = history.getBoundingClientRect()
+        history.scrollTop += bubble.top - viewport.top - (viewport.height - Math.min(bubble.height, viewport.height)) / 2
+        trackChatPosition()
         element.focus({ preventScroll: true })
         setHighlighted(sourceTarget)
       } else setNotice('这段来源消息暂时不在可用记录中，无法定位。')
       setSourceTarget(null)
-    } else if (!highlighted) bottom.current?.scrollIntoView({ block: 'end' })
+    } else if (followingLatest.current) scrollToLatest()
   }, [messages, screen, busy, sourceTarget])
   useEffect(() => {
     if (!highlighted) return
@@ -421,6 +477,8 @@ function App() {
       const session = await api<{ weatherAvailable?: boolean; character?: string }>('session', { adult: true, inviteToken: inviteToken || undefined, characterId: chosen?.id })
       setWeatherAvailable(!!session.weatherAvailable)
       setCharacter(chosen ?? null)
+      setAvatarRaw(null)
+      setAvatarImage(null)
       setAdmissionNeeded(false)
       setScreen('discover')
     } catch (error) {
@@ -450,6 +508,9 @@ function App() {
       setMessages(restored)
       setNotice('')
       setHighlighted(null)
+      followingLatest.current = !sourceMessageId
+      setShowLatest(false)
+      closeSearchReturn()
       setSourceTarget(sourceMessageId ?? null)
       setScreen('chat')
       return true
@@ -465,6 +526,9 @@ function App() {
   async function send(submission: Submission) {
     if (sending.current) return
     sending.current = true
+    if (conversationDrawer.current) conversationDrawer.current.open = false
+    closeSearchReturn()
+    followingLatest.current = true
     setBusy(true)
     setError('')
     setFailed(null)
@@ -677,6 +741,7 @@ function App() {
     await cardAction(async () => {
       await api('session', undefined, 'DELETE')
       setMessages([])
+      setReactions({})
       setCards([])
       setCardQuery('')
       cardReturn.current = { top: 0, id: '', index: 0 }
@@ -688,6 +753,8 @@ function App() {
       setQueue([])
       setEditing(null)
       setCity(null)
+      setAvatarRaw(undefined)
+      setAvatarImage(null)
       setScreen('gate')
     })
   }
@@ -708,12 +775,34 @@ function App() {
     }
   }
 
+  function openInteractions(from: 'chat' | 'discover') {
+    setInteractionReturn(from)
+    setError('')
+    setScreen('interactions')
+  }
+
+  async function reactToMessage(id: string, reaction: Reaction | null) {
+    setReactionBusy(true)
+    try {
+      await api('interactions', { action: 'react', id, reaction })
+      setReactions(previous => {
+        const next = { ...previous }
+        if (reaction) next[id] = reaction
+        else delete next[id]
+        return next
+      })
+    } catch (failure) {
+      accessError(failure)
+      setError(failure instanceof Error ? failure.message : '暂时无法回应，请重试。')
+    } finally { setReactionBusy(false) }
+  }
+
   const showAdmission = admissionNeeded && screen !== 'gate'
   return <main data-theme={theme} className={screen === 'chat' ? 'shell chat' : 'shell discovery'}>
     {screen === 'chat' ? <>
       <header className="chat-header">
         <button type="button" disabled={busy} onClick={() => { setError(''); setScreen('discover') }}>返回</button>
-        <div className="chat-who"><span className="chat-who-stage">{isCharacterId(character?.id)
+        <div className="chat-who"><span className="chat-who-stage">{avatarReady && isCharacterId(character?.id)
           ? <LiveStage characterId={character.id} config={avatarV3} atmosphere={theme as AtmosphereKey} talking={busy} parallax={0} className="av25-chat-head" />
           : avatarNode(38)}</span><span><strong>{character?.name ?? '角色'}</strong><small>AI 虚构角色</small></span></div>
         <button type="button" disabled={busy} onClick={() => { setReturnFromCards('chat'); void cardAction(showCards) }} className="icon-btn" aria-label="共同经历" title="共同经历"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="6.5" width="17" height="12" rx="2.5" /><path d="m4.5 8.5 7.5 5.5 7.5-5.5" /></svg></button>
@@ -728,14 +817,17 @@ function App() {
           </div>
         </details>
       </header>
-      <section className="history" aria-label="聊天记录"><p className="history-intro">{character?.scene ?? '深夜 · 想说的话，这里都听得到'}</p>
+      <section ref={chatHistory} onScroll={trackChatPosition} tabIndex={-1} className="history" aria-label="聊天记录"><p className="history-intro">{character?.scene ?? '深夜 · 想说的话，这里都听得到'}</p>
         <ConversationDrawer messages={messages} busy={busy} togglePin={message => void togglePin(message)}
-          jumpToMessage={setSourceTarget} drawer={conversationDrawer} searchInput={conversationSearch}
+          jumpToMessage={jumpFromSearch} drawer={conversationDrawer} searchInput={conversationSearch}
           restoreMenuFocus={() => chatMenuTrigger.current?.focus()} />
         {messages.map(message => <div className={'bubble-wrap ' + message.role} key={message.id}>
           {message.role === 'assistant' && <span className="bubble-avatar" aria-hidden="true">{avatarNode(30, true)}</span>}
           <div id={'message-' + message.id} tabIndex={-1} className={'bubble ' + message.role + (highlighted === message.id ? ' source-highlight' : '')}>
             {message.content}
+            {message.role === 'assistant' && message.status === 'complete' && <MessageReaction value={reactions[message.id]}
+              disabled={reactionBusy || busy} onChange={reaction => void reactToMessage(message.id, reaction)}
+              onContinue={() => input.current?.focus()} />}
             {message.contextCount != null && <ReplyActivity message={message} name={character?.name} />}
             {message.role === 'user' && message.status === 'complete' && <div className="message-tools">
               <button type="button" className="message-trigger" aria-label="消息操作" aria-haspopup="menu"
@@ -762,9 +854,20 @@ function App() {
         </div>}
         {!busy && (failed || messages.at(-1)?.role === 'assistant') &&
           <p role="status" className="chat-status">{failed ? '回复失败' : '回复已收到'}</p>}
-        <div ref={bottom} />
       </section>
       <div className="composer">
+        <button className="secondary interaction-entry" type="button" disabled={busy}
+          onClick={() => openInteractions('chat')}>一起做点什么</button>
+        {(hasSearchReturn || showLatest) && <div className="chat-navigation" aria-label="聊天导航">
+          {hasSearchReturn && <button type="button" className="secondary" onClick={returnToSearch}>返回搜索结果</button>}
+          {showLatest && <button type="button" className="secondary" onClick={() => {
+            if (conversationDrawer.current) conversationDrawer.current.open = false
+            closeSearchReturn()
+            setHighlighted(null)
+            scrollToLatest()
+            chatHistory.current?.focus({ preventScroll: true })
+          }}>回到最新</button>}
+        </div>}
         {!messages.some(message => message.role === 'user') && <div className="suggestions">
           {(character?.suggestions ?? []).map(([label, text]) => <button key={label} type="button" onClick={() => { setDraft(text); input.current?.focus() }}>{label}</button>)}
         </div>}
@@ -965,6 +1068,9 @@ function App() {
             <strong>共同经历</strong>
             <small>那些深夜，我们一起走过</small>
           </button>
+          <button type="button" className="foyer-tile" disabled={busy} onClick={() => openInteractions('discover')}>
+            <TileIcon kind="rituals" /><strong>今晚做什么</strong><small>选一件小事一起做</small>
+          </button>
           <button type="button" className="foyer-tile" disabled={busy} onClick={() => { setError(''); setScreen('rituals') }}>
             {(home?.letters.unread ?? 0) > 0 && <span className="tile-badge" aria-label={`${home?.letters.unread} 封未读信`}>{home && home.letters.unread > 9 ? '9+' : home?.letters.unread}</span>}
             <TileIcon kind="rituals" />
@@ -992,6 +1098,18 @@ function App() {
         void renderPackSnapshot(pack, config, 256, theme as AtmosphereKey).then(url => { if (url) setAvatarImage(url) })
       }} onClose={() => { setError(''); setScreen(avatarReturn) }} />}
       {screen === 'services' && <ServicesScreen api={api} onError={message => setError(message)} services={services} />}
+      {screen === 'interactions' && <InteractionScreen api={api} character={character?.name ?? '角色'}
+        onClose={() => setScreen(interactionReturn)}
+        onPrompt={text => void openChat().then(opened => {
+          if (!opened) return
+          setDraft(previous => previous || text)
+          window.requestAnimationFrame(() => input.current?.focus())
+        })}
+        onContinue={card => void openChat().then(opened => {
+          if (!opened) return
+          setReference(card)
+          window.requestAnimationFrame(() => input.current?.focus())
+        })} />}
       {screen === 'rituals' && <RitualsScreen api={api} onError={message => setError(message)} character={character} />}
       {(screen === 'discover' || screen === 'me' || screen === 'moments' || screen === 'avatar' || screen === 'services' || screen === 'rituals') && <nav className="tabbar" aria-label="主导航">
         <button type="button" className={screen === 'discover' || screen === 'services' || screen === 'rituals' ? 'active' : ''} onClick={() => { setError(''); setScreen('discover') }}>玄关</button>

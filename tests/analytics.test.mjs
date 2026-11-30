@@ -60,7 +60,7 @@ test('匿名事件白名单、重试去重、隔离、持久化、清除及保�
   await request('cards/' + card.id, null, cookie)
   await send('resume', card.id)
   await send('resume', card.id)
-  assert.deepEqual(rows().map(row => row.event), ['first_send', 'send', 'card_preview', 'card_save', 'card_open', 'send', 'card_send'])
+  assert.deepEqual(rows().map(row => row.event), ['first_send', 'send', 'first_reply', 'message_retry', 'card_preview', 'card_save', 'card_open', 'send', 'card_send', 'message_retry'])
   for (const row of rows()) {
     assert.deepEqual(Object.keys(row).sort(), ['analysisId', 'event', 'occurredAt'])
     assert.notEqual(row.analysisId, cookie.split('=')[1])
@@ -69,15 +69,15 @@ test('匿名事件白名单、重试去重、隔离、持久化、清除及保�
   const metrics = trialMetrics(rows(), new Date('2026-11-21T16:00:00Z'))
   for (const metric of [metrics.senderSaveRate, metrics.saverNextDayReturnRate, metrics.openToSendRate]) assert.deepEqual(metric, { numerator: 1, denominator: 1, rate: 1 })
   await request('cards/' + card.id, null, cookie, 'DELETE')
-  assert.equal(rows().length, 7)
+  assert.equal(rows().length, 10)
   app.emit('close')
   app = createApp(file, async () => 'reply', { clock: () => now })
   request = makeClient(app)
-  assert.equal(rows().length, 7)
+  assert.equal(rows().length, 10)
   await request('messages', { requestId: 'other', text: '另一个访客' }, other)
   assert.equal(new Set(rows().map(row => row.analysisId)).size, 2)
   assert.equal((await request('session', null, cookie, 'DELETE')).status, 200)
-  assert.equal(rows().length, 2)
+  assert.equal(rows().length, 3)
   assert.equal(db.prepare('SELECT count(*) AS n FROM analytics_visitors').get().n, 1)
   now = new Date('2026-11-28T16:30:00Z')
   await request('session', null, other)
@@ -164,4 +164,18 @@ test('旧五动作表升级保留原事件，允许send且重启幂等、清除�
     db.prepare("DELETE FROM visitors WHERE id='v'").run()
     assert.equal(db.prepare('SELECT count(*) n FROM trial_events').get().n, 0)
   } finally { db.close() }
+})
+
+test('互动指标在同一窗口内按访客计算并排除未完成者的历史收藏', () => {
+  const occurredAt = '2026-11-29T09:00:00Z'
+  const rows = Object.entries({
+    first: ['interaction_visit', 'interaction_choices_start', 'interaction_choices_finish', 'interaction_card_save', 'interaction_card_send'],
+    second: ['interaction_visit', 'interaction_choices_start'],
+    third: ['interaction_card_save'],
+  }).flatMap(([analysisId, events]) => events.map(event => ({ analysisId, event, occurredAt })))
+  const { interactions } = trialMetrics(rows, new Date('2026-11-30T09:00:00Z'))
+  assert.equal(interactions.visitors, 2)
+  assert.deepEqual(interactions.completionByKind.choices, { numerator: 1, denominator: 2, rate: 0.5 })
+  assert.deepEqual(interactions.cardSave, { numerator: 1, denominator: 1, rate: 1 })
+  assert.deepEqual(interactions.cardContinue, { numerator: 1, denominator: 2, rate: 0.5 })
 })

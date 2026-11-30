@@ -136,14 +136,18 @@ export interface LiveStageProps {
 export function LiveStage({ characterId, config, atmosphere = 'night', talking = false, parallax = 8, className = '', frameFill = false }: LiveStageProps) {
   const holder = useRef<HTMLDivElement>(null)
   const engineRef = useRef<Layer2D | null>(null)
-  const [, force] = useState(0)
+  const fallback = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!holder.current || !isCharacterId(characterId)) return
     const pack = CHARACTER_PACKS[characterId].find(p => p.id === config.packId) ?? CHARACTER_PACKS[characterId][0]
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-    const engine = new Layer2D(holder.current, { pack, config, atmosphere, reducedMotion: reduced, parallax })
+    const placeholder = fallback.current
+    if (placeholder) placeholder.hidden = false
+    const engine = new Layer2D(holder.current, {
+      pack, config, atmosphere, reducedMotion: reduced, parallax, talking,
+      onFrameReady: () => { if (placeholder) placeholder.hidden = true },
+    })
     engineRef.current = engine
-    force(n => n + 1)
     return () => { engine.dispose(); engineRef.current = null }
     // characterId 或 造型包变化时整树重挂（换包=换素材集）；表情/说话态经 setExpression/setTalking 增量同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,7 +155,11 @@ export function LiveStage({ characterId, config, atmosphere = 'night', talking =
   useEffect(() => { engineRef.current?.setExpression(config) }, [config])
   useEffect(() => { engineRef.current?.setTalking(talking) }, [talking])
   useEffect(() => { engineRef.current?.setAtmosphere(atmosphere) }, [atmosphere])
-  return <div ref={holder} className={'av25-holder ' + (frameFill ? 'av25-fill' : '') + (className ? ' ' + className : '')} />
+  return <div ref={holder} className={'av25-holder ' + (frameFill ? 'av25-fill' : '') + (className ? ' ' + className : '')}>
+    <div ref={fallback} className="av25-fallback" aria-hidden="true">
+      <Avatar config={CHARACTER_DEFAULT_AVATAR[characterId] ?? FALLBACK_AVATAR} size={frameFill ? 124 : 38} />
+    </div>
+  </div>
 }
 
 /* ========================================================================
@@ -176,6 +184,7 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
   const packs = CHARACTER_PACKS[cid]
   const [config, setConfig] = useState<AvatarConfigV3>(() => defaultConfigV3(cid))
   const [loaded, setLoaded] = useState<AvatarConfigV3 | null>(null)
+  const [hydrated, setHydrated] = useState(false)
   const [notice, setNotice] = useState('')
   const [shareOpen, setShareOpen] = useState(false)
   const [shareInput, setShareInput] = useState('')
@@ -183,9 +192,17 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
 
   useEffect(() => {
     let active = true
+    setHydrated(false)
+    const hydrate = (stored: Record<string, unknown> | null) => {
+      if (!active) return
+      const v3 = stored?.version === 3 ? coerceV3(stored, cid) : migrateToV3(stored, cid)
+      setLoaded(stored ? v3 : null)
+      setConfig(v3)
+      setHydrated(true)
+    }
     void api<{ config: Record<string, unknown> | null }>('avatar')
-      .then(({ config }) => { if (active && config) { const v3 = config.version === 3 ? coerceV3(config, cid) : migrateToV3(config, cid); setLoaded(v3); setConfig(v3) } })
-      .catch(() => {})
+      .then(({ config }) => hydrate(config))
+      .catch(() => hydrate(null))
     return () => { active = false }
   }, [api, cid])
 
@@ -220,12 +237,15 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
     </header>
 
     <div className="av25-house-stage" aria-label={`${characterName}的2.5D形象，会眨眼和呼吸`}>
-      <LiveStage characterId={cid} config={config} atmosphere={theme} parallax={10} frameFill />
+      {hydrated ? <LiveStage characterId={cid} config={config} atmosphere={theme} parallax={10} frameFill />
+        : <div className="av25-holder"><div className="av25-fallback" aria-hidden="true">
+          <Avatar config={CHARACTER_DEFAULT_AVATAR[cid] ?? FALLBACK_AVATAR} size={124} />
+        </div></div>}
       <p className="av25-hint">TA 会眨眼、呼吸 · 移动指针轻轻摆动 · 换主题换心情滤镜</p>
     </div>
 
     <div className="av25-actions">
-      <button type="button" className="secondary" onClick={() => setShareOpen(true)}>形象码</button>
+      <button type="button" className="secondary" disabled={!hydrated} onClick={() => setShareOpen(true)}>形象码</button>
       {dirty && <span className="av25-dirty">有未保存的调整</span>}
     </div>
 
@@ -233,9 +253,9 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
       <div className="av25-panel">
         <h2>今晚的心情</h2>
         <div className="av25-chip-row" role="radiogroup" aria-label="心情">
-          <button type="button" className={'av25-chip' + (config.expression === 'calm' ? ' active' : '')} role="radio" aria-checked={config.expression === 'calm'}
+          <button type="button" className={'av25-chip' + (config.expression === 'calm' ? ' active' : '')} role="radio" disabled={!hydrated} aria-checked={config.expression === 'calm'}
             onClick={() => setConfig({ ...config, expression: 'calm' })}>平静</button>
-          <button type="button" className={'av25-chip' + (config.expression === 'smile' ? ' active' : '')} role="radio" aria-checked={config.expression === 'smile'}
+          <button type="button" className={'av25-chip' + (config.expression === 'smile' ? ' active' : '')} role="radio" disabled={!hydrated} aria-checked={config.expression === 'smile'}
             onClick={() => setConfig({ ...config, expression: 'smile' })}>微笑</button>
         </div>
       </div>
@@ -247,7 +267,7 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
             const locked = pack.level > bondLevel
             return <button type="button" key={pack.id}
               className={'av25-pack' + (pack.id === config.packId ? ' active' : '') + (locked ? ' locked' : '')}
-              aria-pressed={pack.id === config.packId}
+              disabled={!hydrated} aria-pressed={pack.id === config.packId}
               aria-label={locked ? `${pack.name}（羁绊 Lv.${pack.level} 解锁）` : pack.name}
               onClick={() => { if (!locked) setConfig({ ...config, packId: pack.id }); else setNotice(`羁绊到 Lv.${pack.level} 就解锁「${pack.name}」，多陪 TA 聊聊天吧。`) }}>
               <span className="av25-pack-name">{pack.name}</span>
@@ -259,7 +279,7 @@ export function AvatarScreen({ api, onError, characterId, characterName, theme, 
         {packs.length < 2 && <p className="av25-more">更多造型正在路上，敬请期待。</p>}
       </div>
 
-      <button type="button" className="av25-save" disabled={busy || (!dirty && !!loaded)} onClick={save}>
+      <button type="button" className="av25-save" disabled={busy || !hydrated || (!dirty && !!loaded)} onClick={save}>
         {busy ? '保存中…' : '保存今晚的样子'}
       </button>
     </div>

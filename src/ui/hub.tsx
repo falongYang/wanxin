@@ -38,7 +38,7 @@ export type Home = {
   anniversaries: { next: { id: string; title: string; date: string; repeatYearly: 0 | 1; daysLeft: number } | null }
   gifts: { today: number; limit: number }
   met: { days: number }
-  care: { today: string | null }
+  care: { today: string | null; memoryPaused?: boolean }
 }
 
 /* ---------- 我的：心情打卡 + 羁绊 ---------- */
@@ -58,6 +58,7 @@ export function MeScreen({ api, onError, character, refreshHome, home, avatar, o
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [memories, setMemories] = useState<{ id: string; fact: string; createdAt: string }[] | null>(null)
+  const [memoryPaused, setMemoryPaused] = useState<boolean | null>(null)
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [feedbackDraft, setFeedbackDraft] = useState('')
 
@@ -67,11 +68,22 @@ export function MeScreen({ api, onError, character, refreshHome, home, avatar, o
       setMoodState(result)
       const b = await api<Bond>('bond')
       setBond(b)
-      const m = await api<{ memories: { id: string; fact: string; createdAt: string }[] }>('memories')
+      const m = await api<{ paused: boolean; memories: { id: string; fact: string; createdAt: string }[] }>('memories')
       setMemories(m.memories)
+      setMemoryPaused(m.paused)
     } catch (error) { onError('暂时无法加载，请重试。') }
   }
   useEffect(() => { void load() }, [])
+
+  async function toggleMemory() {
+    if (busy || memoryPaused === null) return
+    setBusy(true)
+    try {
+      const result = await api<{ paused: boolean }>('memories/settings', { paused: !memoryPaused }, 'PUT')
+      setMemoryPaused(result.paused)
+      refreshHome?.()
+    } catch { onError('记忆设置暂未保存，稍后再试。') } finally { setBusy(false) }
+  }
 
   async function forget(id: string) {
     if (busy) return
@@ -128,18 +140,26 @@ export function MeScreen({ api, onError, character, refreshHome, home, avatar, o
       <strong>与{character?.name ?? 'TA'}相遇 <em>{home.met.days}</em> 天</strong>
       <small>羁绊 · {home.bond.title} Lv.{home.bond.level}</small>
     </div>}
-    {home?.care?.today && <div className="me-card me-care" aria-label="TA 今晚的小纸条">
+    {home?.care?.today && (memoryPaused === null || Boolean(home.care.memoryPaused) === memoryPaused) && <div className="me-card me-care" aria-label="TA 今晚的小纸条">
       <h2>TA 今晚的小纸条</h2>
       <blockquote>{home.care.today}</blockquote>
     </div>}
     <div className="me-card me-memory">
       <h2>TA 还记得{memories && memories.length > 0 && <small className="memory-count">· {memories.length} 件</small>}</h2>
+      {memoryPaused !== null && <>
+        <button type="button" aria-pressed={memoryPaused} disabled={busy} onClick={() => void toggleMemory()}>暂停记忆</button>
+        <p className="me-hint" role="status">{memoryPaused
+          ? '记忆已暂停。之前的记忆仍可查看和删除。'
+          : '记忆已开启。TA 会在聊天和小纸条里自然提起记得的事。'}</p>
+      </>}
       {memories && memories.length > 0 ? <ul className="memory-list">
         {memories.map(item => <li key={item.id}>
           <span>{item.fact}</span>
           <button type="button" className="memory-del" aria-label="让TA忘掉这件事" title="让TA忘掉这件事" disabled={busy} onClick={() => void forget(item.id)}>忘掉</button>
         </li>)}
-      </ul> : <p className="me-hint">TA 还在慢慢认识你。多说说自己的事，TA 会记在心里。</p>}
+      </ul> : memories && <p className="me-hint">{memoryPaused
+        ? '当前没有已保存的记忆。'
+        : 'TA 还在慢慢认识你。多说说自己的事，TA 会记在心里。'}</p>}
     </div>
     <div className="me-grid">
       <div className="me-card">

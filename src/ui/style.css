@@ -1136,6 +1136,7 @@ blockquote {
   .av25-house-stage .av25-holder { max-height: 42vh; }
   .avatar-screen > .album-actions h1 { font-size: 1.05rem; letter-spacing: .1em; }
 }
+.av25-fallback:not([hidden]) { position: absolute; inset: 0; display: grid; place-items: center; }
 .av25-figure { position: absolute; inset: 0; will-change: transform, rotate; }
 .av25-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
 .av25-blink-frame { opacity: 0; pointer-events: none; }
@@ -1265,3 +1266,30 @@ blockquote {
   min-height: 44px; padding: .62rem 1.4rem; border: none; border-radius: 999px;
   background: linear-gradient(140deg, #d9bc84, #b98f56); color: #141001; font-size: .9rem; cursor: pointer;
 }
+
+.chat-navigation {
+  display: flex;
+  justify-content: flex-end;
+  gap: .4rem;
+  margin-bottom: .4rem;
+}
+.chat-navigation button { min-width: 0; font-size: .76rem; }
+
+.interaction-panel {
+  margin-block: 1rem; padding: 1rem; background: var(--glass);
+  border: 1px solid var(--line); border-radius: 18px;
+}
+.interaction-panel h1, .interaction-panel h2 { margin-block: .8rem .5rem; }
+.interaction-panel form, .interaction-panel label { display: grid; gap: .5rem; }
+.interaction-panel form { margin-block: .75rem; }
+.interaction-panel textarea, .interaction-panel select, .interaction-panel input {
+  width: 100%; min-width: 0; background: var(--field); color: inherit;
+  border: 1px solid var(--line); padding: .6rem; border-radius: 10px;
+}
+.interaction-panel ul { display: grid; gap: .55rem; }
+.interaction-panel p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.interaction-actions, .message-reaction > div { display: flex; gap: .4rem; flex-wrap: wrap; }
+.interaction-entry { margin-bottom: .35rem; }
+.message-reaction { margin-top: .35rem; }
+.message-reaction summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--muted); font-size: .75rem; }
+.message-reaction button[aria-pressed=true], .interaction-actions button[aria-pressed=true] { border-color: var(--gold); }

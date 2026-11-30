@@ -608,3 +608,109 @@ test('记忆删除：自己的可删、跨线程 404、删除后列表同步', a
   // 删除不存在的 → 404
   assert.equal((await request('memories/not-exist', undefined, a, 'DELETE')).status, 404)
 })
+
+test('暂停记忆：设置按会话保存，停止注入和提取，暂停期间仍可删除', async t => {
+  const seen = []
+  let extractions = 0
+  const fact = '她喜欢收集海边的石头'
+  const reply = async (messages, signal, system) => {
+    seen.push({ messages, system })
+    return system.includes('主动问候') ? '替你把海边的石头收好。' : '合成回复'
+  }
+  reply.remember = async () => { extractions++; return fact }
+  const app = createApp(':memory:', reply, { access: developmentPolicy() })
+  t.after(() => app.emit('close'))
+  const request = makeClient(app)
+  const a = await session(request)
+  const b = await session(request)
+  const settings = (cookie, paused) => request('memories/settings', { paused }, cookie, 'PUT')
+  const read = cookie => request('memories', undefined, cookie).then(result => result.json())
+  const send = (cookie, requestId) => request('messages', { requestId, text: '我今天遇到了一件很想告诉你的事情。' }, cookie)
+  assert.equal((await read(a)).paused, false)
+  assert.equal((await settings(a, 'true')).status, 400)
+  await send(a, 'p1')
+  await new Promise(resolve => setImmediate(resolve))
+  const saved = (await read(a)).memories[0]
+  assert.equal(saved.fact, fact)
+  assert.equal((await request('home', undefined, a)).json().care.today, '替你把海边的石头收好。')
+  assert.match(seen.at(-1).system, /她喜欢收集海边的石头/)
+  assert.deepEqual((await settings(a, true)).json(), { paused: true })
+  assert.equal((await read(a)).paused, true)
+  assert.equal((await read(b)).paused, false)
+  assert.equal((await read(a)).memories[0].id, saved.id)
+  const before = seen.length
+  assert.notEqual((await request('home', undefined, a)).json().care.today, '替你把海边的石头收好。')
+  assert.equal(seen.length, before, '暂停期间小纸条使用通用文案')
+  await send(a, 'p2')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.doesNotMatch(seen.at(-1).system, /她喜欢收集海边的石头/)
+  assert.equal(extractions, 1)
+  assert.equal((await request('memories/' + saved.id, undefined, a, 'DELETE')).status, 200)
+  assert.deepEqual((await read(a)).memories, [])
+  assert.deepEqual((await settings(a, false)).json(), { paused: false })
+  await send(a, 'p3')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(extractions, 2)
+  assert.equal((await read(a)).memories[0].fact, fact)
+})
+
+test('提取开始后暂停再开启，旧请求的结果仍然丢弃', async t => {
+  let finish
+  let began
+  const started = new Promise(resolve => { began = resolve })
+  const reply = async () => '合成回复'
+  reply.remember = () => new Promise(resolve => { finish = resolve; began() })
+  const app = createApp(':memory:', reply, { access: developmentPolicy() })
+  t.after(() => app.emit('close'))
+  const request = makeClient(app)
+  const cookie = await session(request)
+  await request('messages', { requestId: 'race', text: '明天晚上我想去画画，最近每星期都去。' }, cookie)
+  await started
+  assert.equal((await request('memories/settings', { paused: true }, cookie, 'PUT')).status, 200)
+  assert.equal((await request('memories/settings', { paused: false }, cookie, 'PUT')).status, 200)
+  finish('她每星期都去画画')
+  await new Promise(resolve => setImmediate(resolve))
+  const current = (await request('memories', undefined, cookie)).json()
+  assert.equal(current.paused, false)
+  assert.deepEqual(current.memories, [])
+})
+
+test('暂停设置兼容旧库，重启后仍然保留', async t => {
+  const { env, after } = fixture(t)
+  const open = () => createApp(env.SQLITE_PATH, async () => '合成回复', { access: developmentPolicy() })
+  let active = open()
+  after(() => active?.emit('close'))
+  const close = () => { active.emit('close'); active = null }
+  const cookie = await session(makeClient(active))
+  close()
+  const oldDb = new DatabaseSync(env.SQLITE_PATH)
+  oldDb.exec('DROP TABLE memory_settings')
+  oldDb.close()
+  active = open()
+  const request = makeClient(active)
+  assert.equal((await request('memories', undefined, cookie)).json().paused, false)
+  assert.equal((await request('memories/settings', { paused: true }, cookie, 'PUT')).status, 200)
+  close()
+  active = open()
+  assert.deepEqual((await makeClient(active)('memories', undefined, cookie)).json(), { paused: true, memories: [] })
+})
+
+test('小纸条正在生成时暂停记忆，旧结果不会返回或缓存', async t => {
+  let finish
+  let began
+  const started = new Promise(resolve => { began = resolve })
+  const reply = () => new Promise(resolve => { finish = resolve; began() })
+  const app = createApp(':memory:', reply, { access: developmentPolicy() })
+  t.after(() => app.emit('close'))
+  const request = makeClient(app)
+  const cookie = await session(request)
+  const oldHome = request('home', undefined, cookie)
+  await started
+  assert.equal((await request('memories/settings', { paused: true }, cookie, 'PUT')).status, 200)
+  finish('这条包含暂停前的个性化内容。')
+  assert.notEqual((await oldHome).json().care.today, '这条包含暂停前的个性化内容。')
+  const pausedHome = (await request('home', undefined, cookie)).json()
+  assert.equal(pausedHome.care.memoryPaused, true)
+  assert.notEqual(pausedHome.care.today, '这条包含暂停前的个性化内容。')
+  assert.deepEqual((await request('home', undefined, cookie)).json().care, pausedHome.care)
+})

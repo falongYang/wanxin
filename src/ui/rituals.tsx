@@ -2,6 +2,7 @@
 // 全部接口均线程级隔离；信笺走受控 letter 网关并支持模板降级。
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { FutureLetters } from './interactions'
 
 export type Character = { id: string; name: string; scene: string; intro: string; opening: string; suggestions: [string, string][] }
 
@@ -211,6 +212,7 @@ export function RitualsScreen({ api, onError, character }: { api: Api; onError: 
     </header>
     <p className="services-note">在细碎的日子里，收集温柔的光。</p>
     <LetterBox api={api} onError={onError} characterName={name} />
+    <FutureLetters api={api} />
     <div className="ritual-duo">
       <WishRiver api={api} onError={onError} />
       <GiftStand api={api} onError={onError} />

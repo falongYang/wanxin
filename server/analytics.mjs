@@ -6,7 +6,9 @@ export const RETENTION_MS = 7 * 86400000
 const EVENT_WHITELIST = ['send', 'first_send', 'card_preview', 'card_save', 'card_open', 'card_send',
   'mood_checkin', 'moment_post', 'moment_like', 'moment_comment', 'character_moment',
   'avatar_save', 'service_click', 'letter_open', 'wish_make', 'anniversary_save', 'gift_send',
-  'feedback_send', 'memory_save']
+  'feedback_send', 'memory_save', 'invite_redeemed', 'first_reply', 'message_retry', 'interaction_visit', 'interaction_card_save', 'interaction_card_send',
+  ...['choices', 'story', 'timer', 'seasonal'].flatMap(kind =>
+    ['start', 'finish'].map(step => 'interaction_' + kind + '_' + step))]
 const analyticsEventsSql = () => `event TEXT NOT NULL CHECK(event IN (${EVENT_WHITELIST.map(name => "'" + name + "'").join(',')}))`
 export function createAnalytics(db, clock = () => new Date()) {
   db.exec(`
@@ -22,7 +24,7 @@ export function createAnalytics(db, clock = () => new Date()) {
   `)
   // SQLite CHECK constraints require a table rebuild for existing installations.
   const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'trial_events'").get().sql
-  if (!schema.includes("'mood_checkin'")) {
+  if (EVENT_WHITELIST.some(event => !schema.includes("'" + event + "'"))) {
     db.exec('BEGIN IMMEDIATE')
     try {
       db.exec(`CREATE TABLE trial_events_next (
@@ -91,8 +93,30 @@ export function trialMetrics(events, asOf = new Date()) {
     }
   }
   const metric = (numerator, denominator) => ({ numerator, denominator, rate: denominator ? numerator / denominator : null })
+  const interactionGroups = [...groups.values()].map(rows => new Set(rows.map(row => row.event)))
+  const count = predicate => interactionGroups.filter(predicate).length
+  const byKind = Object.fromEntries(['choices', 'story', 'timer', 'seasonal'].map(kind => {
+    const start = 'interaction_' + kind + '_start', finish = 'interaction_' + kind + '_finish'
+    return [kind, metric(count(events => events.has(start) && events.has(finish)), count(events => events.has(start)))]
+  }))
+  const completedInteraction = events => Object.keys(byKind).some(kind => events.has('interaction_' + kind + '_finish'))
   return {
     windowSavingVisitors,
+    ...(interactionGroups.some(events => ['invite_redeemed', 'first_reply', 'message_retry'].some(event => events.has(event))) && {
+      trial: {
+        redeemed: count(events => events.has('invite_redeemed')),
+        firstReplyAfterRedemption: metric(count(events => events.has('invite_redeemed') && events.has('first_reply')), count(events => events.has('invite_redeemed'))),
+        retryingSenders: metric(count(events => events.has('send') && events.has('message_retry')), count(events => events.has('send'))),
+      },
+    }),
+    ...(interactionGroups.some(events => [...events].some(event => event.startsWith('interaction_'))) && {
+      interactions: {
+        visitors: count(events => events.has('interaction_visit')),
+        completionByKind: byKind,
+        cardSave: metric(count(events => completedInteraction(events) && events.has('interaction_card_save')), count(completedInteraction)),
+        cardContinue: metric(count(events => events.has('interaction_card_save') && events.has('interaction_card_send')), count(events => events.has('interaction_card_save'))),
+      },
+    }),
     senderSaveRate: metric(savers, senders),
     saverNextDayReturnRate: metric(returners, matureSavers),
     openToSendRate: metric(converters, openers),

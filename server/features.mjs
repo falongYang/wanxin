@@ -144,6 +144,7 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
     CREATE TABLE IF NOT EXISTS wishes (id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, content TEXT NOT NULL, blessing TEXT, createdAt TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS gift_log (threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, day TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(threadId, day));
     CREATE TABLE IF NOT EXISTS memory_facts (id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, fact TEXT NOT NULL, createdAt TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS memory_settings (threadId TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE, paused INTEGER NOT NULL CHECK(paused IN (0, 1)), version INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS memory_log (threadId TEXT NOT NULL, day TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(threadId, day));
     CREATE TABLE IF NOT EXISTS care_log (threadId TEXT NOT NULL, day TEXT NOT NULL, content TEXT NOT NULL, createdAt TEXT NOT NULL, PRIMARY KEY(threadId, day));
     CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, threadId TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, content TEXT NOT NULL, createdAt TEXT NOT NULL);
@@ -223,6 +224,9 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
 
   /* ---------- M4 角色记忆：提取 / 注入 / 每日小纸条 ---------- */
   const memoryRows = db.prepare('SELECT id, fact, createdAt FROM memory_facts WHERE threadId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 30')
+  const memorySettingRow = db.prepare('SELECT paused, version FROM memory_settings WHERE threadId = ?')
+  const updateMemorySetting = db.prepare('INSERT INTO memory_settings VALUES (?, ?, 1) ON CONFLICT(threadId) DO UPDATE SET paused = excluded.paused, version = version + 1')
+  const clearCareNotes = db.prepare('DELETE FROM care_log WHERE threadId = ? AND day = ?')
   const factTries = db.prepare('INSERT INTO memory_log VALUES (?, ?, 1) ON CONFLICT(threadId, day) DO UPDATE SET tries = tries + 1')
   const insertFact = db.prepare('INSERT INTO memory_facts VALUES (?, ?, ?, ?)')
   const careRow = db.prepare('SELECT content FROM care_log WHERE threadId = ? AND day = ?')
@@ -233,13 +237,21 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
     '别忘了喝水，也别忘了给自己一句好话。',
   ]
 
+  function memorySetting(threadId) {
+    const row = memorySettingRow.get(threadId)
+    return { paused: Boolean(row?.paused), version: row?.version ?? 0 }
+  }
+
   function memoriesOf(threadId) {
+    if (memorySetting(threadId).paused) return []
     return memoryRows.all(threadId).map(row => row.fact)
   }
 
   // 从用户消息提取记忆：短消息跳过、每日最多 10 次尝试、双重去重、超限裁剪；全程静默降级。
-  async function remember(ctx, threadId, content, messageId) {
+  async function remember(ctx, threadId, content, messageId, expectedVersion) {
     try {
+      const setting = memorySetting(threadId)
+      if (setting.paused || setting.version !== expectedVersion) return
       if (typeof content !== 'string' || Array.from(content.trim()).length < 12) return
       if (typeof reply?.remember !== 'function') return
       const day = dayKey(clock)
@@ -252,7 +264,8 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
       const fact = await callModel(ctx, 'memory', 'memory:' + day + ':' + (messageId || day),
         [{ role: 'user', content: (existing.length ? '已有记忆（不要重复记）：' + existing.slice(0, 10).map(item => '「' + item + '」').join('') + '\n' : '') + '用户消息：' + content }])
       if (!fact || typeof fact !== 'string') return
-      if (existing.some(item => fact.includes(item) || item.includes(fact))) return
+      if (memorySetting(threadId).version !== setting.version) return
+      if (memoriesOf(threadId).some(item => fact.includes(item) || item.includes(fact))) return
       db.exec('BEGIN IMMEDIATE')
       try {
         insertFact.run(randomUUID(), threadId, fact, now())
@@ -263,19 +276,28 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
     } catch { /* 记忆提取永远静默 */ }
   }
 
-  // 每日小纸条：当天已缓存直接返回，首次生成走 care 网关，失败降级模板，落库缓存。
+  function careFallback() {
+    return CARE_FALLBACKS[Math.floor(Math.random() * CARE_FALLBACKS.length)]
+  }
+
+  // 保存状态版本，避免暂停前的个性化结果在切换后返回或写入缓存。
   async function careFor(ctx, threadId, persona) {
     const day = dayKey(clock)
+    const setting = memorySetting(threadId)
     const existing = careRow.get(threadId, day)?.content
     if (existing) return existing
-    let content = null
-    const modelReply = await callModel(ctx, 'care', 'care:' + day + ':' + threadId,
-      [{ role: 'user', content: '给用户写一句今晚的小纸条（中文，18–36 字，用第二人称，口吻符合你的人设，像电台开场前顺手递来的一句话，不提问、不用标点堆砌）。' }, ...chatContext(threadId).slice(-4)],
-      persona + '这是你今晚给用户的一句主动问候，只输出这一句话本身。')
-    if (modelReply) content = modelReply.slice(0, 120)
-    if (!content) content = CARE_FALLBACKS[Math.floor(Math.random() * CARE_FALLBACKS.length)]
-    db.prepare('INSERT OR IGNORE INTO care_log VALUES (?, ?, ?, ?)').run(threadId, day, content, now())
-    return content
+    let content
+    if (!setting.paused) {
+      const facts = memoriesOf(threadId).slice(0, 4)
+      const modelReply = await callModel(ctx, 'care', 'care:' + day + ':' + threadId,
+        [{ role: 'user', content: '给用户写一句今晚的小纸条（中文，18–36 字，用第二人称，口吻符合你的人设，像电台开场前顺手递来的一句话，不提问、不用标点堆砌）。' }, ...chatContext(threadId).slice(-4)],
+        persona + '这是你今晚给用户的一句主动问候，只输出这一句话本身。' +
+          (facts.length ? '如果合适，可自然呼应以下记忆：' + facts.map(fact => '「' + fact + '」').join('') : ''))
+      if (memorySetting(threadId).version !== setting.version) return careFallback()
+      content = modelReply?.slice(0, 120)
+    }
+    db.prepare('INSERT OR IGNORE INTO care_log VALUES (?, ?, ?, ?)').run(threadId, day, content || careFallback(), now())
+    return careRow.get(threadId, day)?.content
   }
 
   const count = (sql, ...args) => db.prepare(sql).get(...args).n
@@ -579,8 +601,24 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
       }
     }
 
-    if (resource === 'memories' && method === 'GET') {
-      return { status: 200, data: { memories: memoryRows.all(threadId) } }
+    if (resource === 'memories' && method === 'GET' && !arg) {
+      return { status: 200, data: { paused: memorySetting(threadId).paused, memories: memoryRows.all(threadId) } }
+    }
+
+    if (resource === 'memories' && method === 'PUT' && arg === 'settings' && !action) {
+      if (typeof body?.paused !== 'boolean') return { status: 400, data: { error: '请选择是否暂停记忆。' } }
+      if (body.paused !== memorySetting(threadId).paused) {
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          updateMemorySetting.run(threadId, Number(body.paused))
+          clearCareNotes.run(threadId, dayKey(clock))
+          db.exec('COMMIT')
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
+      }
+      return { status: 200, data: { paused: body.paused } }
     }
 
     if (resource === 'memories' && method === 'DELETE' && arg) {
@@ -623,12 +661,12 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
           anniversaries: { next: days[0] ?? null },
           gifts: { today: gifts, limit: 2 },
           met: { days: metDays },
-          care: { today: careToday },
+          care: { today: careToday, memoryPaused: memorySetting(threadId).paused },
         },
       }
     }
     return null
   }
 
-  return { handle, award, bondInfo, callModel, chatContext, dayKey: () => dayKey(clock), moodReply, remember, memoriesOf }
+  return { handle, award, bondInfo, callModel, chatContext, dayKey: () => dayKey(clock), moodReply, remember, memoriesOf, memorySetting }
 }
