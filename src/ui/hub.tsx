@@ -109,6 +109,26 @@ export function MeScreen({ api, onError, character, refreshHome, home, avatar, o
     } catch { onError('反馈暂时没送达，稍后再试。') } finally { setBusy(false) }
   }
 
+  /* P0-3 数据导出：把与这个线程有关的全部数据（聊天/记忆/卡片/朋友圈/信笺等）打包成 JSON 备份下载。 */
+  async function exportData() {
+    if (busy) return
+    setBusy(true)
+    setNotice('')
+    try {
+      const data = await api<Record<string, unknown>>('export')
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `晚信数据备份-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      setNotice('备份已生成，记得收好这份文件。')
+    } catch { onError('导出暂时没成功，稍后再试。') } finally { setBusy(false) }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (!mood || busy) return
@@ -203,7 +223,10 @@ export function MeScreen({ api, onError, character, refreshHome, home, avatar, o
           <button type="submit" disabled={!feedbackDraft.trim() || busy}>送上这句</button>
           <button type="button" className="secondary" onClick={() => setFeedbackOpen(false)}>收起</button>
         </div>
-      </form> : <button type="button" className="secondary me-feedback-btn" onClick={() => { setFeedbackOpen(true); setNotice('') }}>留一句反馈</button>}
+      </form> : <div className="feedback-actions">
+        <button type="button" className="secondary me-feedback-btn" onClick={() => { setFeedbackOpen(true); setNotice('') }}>留一句反馈</button>
+        <button type="button" className="secondary me-feedback-btn" disabled={busy} onClick={() => void exportData()}>带走我的数据</button>
+      </div>}
     </div>
     {notice && <p role="status">{notice}</p>}
   </section>
@@ -228,7 +251,13 @@ function dayLabel(iso: string) {
 
 export function MomentsScreen({ api, onError, character, avatar }: { api: Api; onError: FeatureError; character: Character | null; avatar?: ReactNode }) {
   const [moments, setMoments] = useState<Moment[]>([])
-  const [draft, setDraft] = useState('')
+  // P0-1 草稿持久化：发到一半的动态刷新不丢
+  const [draft, setDraft] = useState(() => {
+    try { return localStorage.getItem('wanxin-moment-draft') ?? '' } catch { return '' }
+  })
+  useEffect(() => {
+    try { draft ? localStorage.setItem('wanxin-moment-draft', draft) : localStorage.removeItem('wanxin-moment-draft') } catch { /* 隐私模式下静默跳过 */ }
+  }, [draft])
   const [moodTag, setMoodTag] = useState('')
   const [characterToday, setCharacterToday] = useState(false)
   const [busy, setBusy] = useState(false)

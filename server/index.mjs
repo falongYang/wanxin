@@ -19,6 +19,10 @@ const app = createApp(database, model, {
   timeoutMs: Number.isFinite(envTimeout) && envTimeout >= 1000 ? envTimeout
     : process.env.MODEL_MODE === 'ollama' ? 200_000 : undefined,
   summarize: model.summarize,
+  // P0-4 定时小纸条：服务进程内置调度（每小时扫描，凌晨 1–7 点休台，近 14 天活跃线程）
+  careSchedule: process.env.CARE_SCHEDULE === 'off' ? undefined : {
+    intervalMs: Number(process.env.CARE_INTERVAL_MS) || 3600000,
+  },
 })
   .listen(port, '127.0.0.1')
 app.on('error', () => {

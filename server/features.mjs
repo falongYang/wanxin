@@ -2,6 +2,7 @@
 // 所有数据线程级隔离（ON DELETE CASCADE），模型调用一律走受控 reserve/settle 网关
 // 并支持零成本模板降级；外部服务只做深链+网页回退，不伪造平台 API。
 import { randomUUID } from 'node:crypto'
+import { crisisHint } from './safety.mjs'
 
 const DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 
@@ -283,7 +284,8 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
   }
 
   // 保存状态版本，避免暂停前的个性化结果在切换后返回或写入缓存。
-  async function careFor(ctx, threadId, persona) {
+  // persistFallback=false（定时任务用）：模型未返回时不落 fallback，等下次机会；用户主动请求时默认兜底。
+  async function careFor(ctx, threadId, persona, { persistFallback = true } = {}) {
     const day = dayKey(clock)
     const setting = memorySetting(threadId)
     const existing = careRow.get(threadId, day)?.content
@@ -295,10 +297,12 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
         [{ role: 'user', content: '给用户写一句今晚的小纸条（中文，18–36 字，用第二人称，口吻符合你的人设，像电台开场前顺手递来的一句话，不提问、不用标点堆砌）。' }, ...chatContext(threadId).slice(-4)],
         persona + '这是你今晚给用户的一句主动问候，只输出这一句话本身。' +
           (facts.length ? '如果合适，可自然呼应以下记忆：' + facts.map(fact => '「' + fact + '」').join('') : ''))
-      if (memorySetting(threadId).version !== setting.version) return careFallback()
+      if (memorySetting(threadId).version !== setting.version) return persistFallback ? careFallback() : undefined
       content = modelReply?.slice(0, 120)
     }
-    db.prepare('INSERT OR IGNORE INTO care_log VALUES (?, ?, ?, ?)').run(threadId, day, content || careFallback(), now())
+    if (content || persistFallback) {
+      db.prepare('INSERT OR IGNORE INTO care_log VALUES (?, ?, ?, ?)').run(threadId, day, content || careFallback(), now())
+    }
     return careRow.get(threadId, day)?.content
   }
 
@@ -382,9 +386,11 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
         if (existing) return { status: 200, data: { mood: existing, already: true, bond: bondInfo(threadId) } }
         let replyText = moodReply(mood)
         const context = chatContext(threadId)
+        const crisis = crisisHint(`${mood}${note || ''}`)
+        if (crisis) { try { analytics.record(key, 'crisis_flag') } catch { /* 埋点失败不影响回复 */ } }
         const modelReply = await callModel(ctx, 'letter', 'mood:' + day + ':' + threadId,
           [{ role: 'user', content: `我今天的心情是「${mood}」${note ? '，补充：' + note : ''}。请以你的身份简短回应我（两三句，60字内），温柔共情，不评判。` }, ...context.slice(-6)],
-          persona + '这是心情打卡后的私下回应，用第二人称直接对用户说。')
+          persona + '这是心情打卡后的私下回应，用第二人称直接对用户说。' + (crisis ?? ''))
         if (modelReply) replyText = modelReply
         const saved = db.prepare('INSERT OR IGNORE INTO mood_log VALUES (?, ?, ?, ?, ?, ?)').run(threadId, day, mood, note || null, replyText, now())
         if (!saved.changes) return { status: 200, data: { mood: db.prepare('SELECT mood, note, reply, createdAt FROM mood_log WHERE threadId = ? AND day = ?').get(threadId, day), already: true, bond: bondInfo(threadId) } }
@@ -629,6 +635,41 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
       }
     }
 
+    /* ---------- P0-3 数据导出：带走与这个线程有关的全部数据（JSON） ---------- */
+    if (resource === 'export' && method === 'GET' && !arg) {
+      const momentRows = db.prepare('SELECT id, author, content, moodTag, createdAt FROM moments WHERE threadId = ? ORDER BY rowid').all(threadId)
+      const momentIds = momentRows.map(row => row.id)
+      const commentRows = momentIds.length
+        ? db.prepare(`SELECT momentId, author, content, createdAt FROM moment_comments WHERE momentId IN (${momentIds.map(() => '?').join(',')}) ORDER BY rowid`).all(...momentIds)
+        : []
+      const commentsByMoment = new Map()
+      for (const comment of commentRows) {
+        if (!commentsByMoment.has(comment.momentId)) commentsByMoment.set(comment.momentId, [])
+        commentsByMoment.get(comment.momentId).push(comment)
+      }
+      const avatarRow = db.prepare('SELECT config FROM avatar_config WHERE threadId = ?').get(threadId)
+      let avatar = null
+      if (avatarRow) { try { avatar = JSON.parse(avatarRow.config) } catch { avatar = null } }
+      const metAt = db.prepare('SELECT createdAt FROM threads WHERE id = ?').get(threadId)?.createdAt
+      return { status: 200, data: {
+        exportedAt: now(),
+        metAt,
+        bond: bondInfo(threadId),
+        messages: db.prepare('SELECT role, content, status, createdAt FROM messages WHERE threadId = ? ORDER BY rowid').all(threadId),
+        cards: db.prepare('SELECT title, body, createdAt, updatedAt FROM cards WHERE threadId = ? ORDER BY rowid DESC').all(threadId),
+        memories: db.prepare('SELECT fact, createdAt FROM memory_facts WHERE threadId = ? ORDER BY createdAt DESC, rowid DESC').all(threadId),
+        moments: momentRows.map(moment => ({
+          id: moment.id, author: moment.author, content: moment.content, moodTag: moment.moodTag, createdAt: moment.createdAt,
+          comments: (commentsByMoment.get(moment.id) ?? []).map(({ momentId, ...rest }) => rest),
+        })),
+        mood: db.prepare('SELECT day, mood, note, reply FROM mood_log WHERE threadId = ? ORDER BY day DESC').all(threadId),
+        letters: db.prepare('SELECT day, content, createdAt FROM letters WHERE threadId = ? ORDER BY day DESC').all(threadId),
+        wishes: db.prepare('SELECT content, blessing, createdAt FROM wishes WHERE threadId = ? ORDER BY rowid DESC').all(threadId),
+        anniversaries: db.prepare('SELECT title, date, repeatYearly FROM anniversaries WHERE threadId = ? ORDER BY date').all(threadId),
+        avatar,
+      } }
+    }
+
     if (resource === 'memories' && method === 'GET' && !arg) {
       return { status: 200, data: { paused: memorySetting(threadId).paused, memories: memoryRows.all(threadId) } }
     }
@@ -696,5 +737,5 @@ export function createFeatures(db, { authorization, usage, analytics, telemetry,
     return null
   }
 
-  return { handle, award, bondInfo, callModel, chatContext, dayKey: () => dayKey(clock), moodReply, remember, memoriesOf, memorySetting }
+  return { handle, award, bondInfo, callModel, chatContext, careFor, dayKey: () => dayKey(clock), moodReply, remember, memoriesOf, memorySetting }
 }

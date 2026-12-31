@@ -1331,3 +1331,13 @@ blockquote {
 .sculpt-advanced summary { min-height: 44px; cursor: pointer; display: flex; align-items: center; color: var(--muted); }
 .sculpt-advanced summary::before { content: '›'; margin-right: .5rem; }
 .sculpt-advanced[open] summary::before { transform: rotate(90deg); }
+
+/* ---------- Stage P0：体验打磨版（草稿持久化 / 消息复制 / 跟随系统 / 数据导出 / 定时小纸条 / 危机护栏） ---------- */
+.bubble-copy {
+  margin: .3rem 0 0; padding: .18rem .55rem; font-size: .74rem;
+  border: 1px solid var(--line); border-radius: .55rem; background: none;
+  color: var(--muted); opacity: .78; min-height: 30px;
+}
+.bubble-copy:hover { opacity: 1; border-color: var(--gold); color: var(--text); }
+.bubble.user .bubble-copy { align-self: flex-end; }
+.feedback-actions .me-feedback-btn { flex: 1; }

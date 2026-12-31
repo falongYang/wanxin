@@ -56,6 +56,35 @@ async function api<T>(path: string, data?: unknown, method = data === undefined 
   return response.json() as Promise<T>
 }
 
+/* P0-2 消息复制：优先 Clipboard API；HTTP 非安全上下文（当前生产）下降级 execCommand。 */
+async function copyText(text: string) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch { /* 落到降级方案 */ }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
+    document.body.appendChild(area)
+    area.select()
+    const done = document.execCommand('copy')
+    area.remove()
+    return done
+  } catch { return false }
+}
+
+function readStoredDraft(key: string) {
+  try { return localStorage.getItem(key) ?? '' } catch { return '' }
+}
+
+function storeDraft(key: string, text: string) {
+  try { text ? localStorage.setItem(key, text) : localStorage.removeItem(key) } catch { /* 隐私模式下静默跳过 */ }
+}
+
 type City = { id: number; label: string; latitude: number; longitude: number }
 
 function Weather({ city, selectCity }: { city: City | null; selectCity: (city: City | null) => void }) {
@@ -179,7 +208,9 @@ function TileIcon({ kind }: { kind: 'cards' | 'rituals' | 'services' | 'avatar' 
 
 /* ---------- 主题小铺 ---------- */
 type ThemeId = 'night' | 'morning' | 'sakura' | 'cream' | 'mint'
-const THEMES: { id: ThemeId; name: string; hint: string; swatch: [string, string] }[] = [
+type ThemeChoice = ThemeId | 'auto'
+const THEMES: { id: ThemeChoice; name: string; hint: string; swatch: [string, string] }[] = [
+  { id: 'auto', name: '跟随系统', hint: '昼纸夜海，自动换', swatch: ['#f4eddd', '#0e1526'] },
   { id: 'night', name: '夜航', hint: '深海电台的蓝', swatch: ['#0e1526', '#d9bc84'] },
   { id: 'morning', name: '晨间', hint: '晒过太阳的纸', swatch: ['#f4eddd', '#a1742c'] },
   { id: 'sakura', name: '樱雨', hint: '落在发梢的粉色', swatch: ['#241827', '#f2b7c6'] },
@@ -200,7 +231,9 @@ function App() {
     return () => { active = false }
   }, [screen])
 
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(() => readStoredDraft('wanxin-draft'))
+  // P0-1 草稿持久化：刷新/切页不丢正在写的字（发送后随清空一并移除）
+  useEffect(() => { storeDraft('wanxin-draft', draft) }, [draft])
   const [queue, setQueue] = useState<QueuedMessage[]>([])
   const [editing, setEditing] = useState<string | null>(null)
   const [city, setCity] = useState<City | null>(null)
@@ -211,18 +244,28 @@ function App() {
   const [characters, setCharacters] = useState<Character[]>([])
   const [character, setCharacter] = useState<Character | null>(null)
   const [pickedId, setPickedId] = useState('lin-zhou')
-  const [theme, setTheme] = useState<ThemeId>(() => {
+  const [theme, setTheme] = useState<ThemeChoice>(() => {
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('wanxin-theme') : null
-    if (saved && THEMES.some(item => item.id === saved)) return saved as ThemeId
+    if (saved && THEMES.some(item => item.id === saved)) return saved as ThemeChoice
     return new Date().getHours() >= 6 && new Date().getHours() < 12 ? 'morning' : 'night'
   })
   const [themeMenu, setThemeMenu] = useState(false)
   const themePanel = useRef<HTMLDivElement>(null)
   const themeTrigger = useRef<HTMLButtonElement>(null)
+  // P0-5 深色跟随系统：「跟随系统」时按 prefers-color-scheme 在夜航/晨间间切换
+  const [systemDark, setSystemDark] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches)
   useEffect(() => {
-    document.body.dataset.theme = theme
+    if (typeof matchMedia === 'undefined') return
+    const media = matchMedia('(prefers-color-scheme: dark)')
+    const change = (event: MediaQueryListEvent) => setSystemDark(event.matches)
+    media.addEventListener('change', change)
+    return () => media.removeEventListener('change', change)
+  }, [])
+  const effectiveTheme: ThemeId = theme === 'auto' ? (systemDark ? 'night' : 'morning') : theme
+  useEffect(() => {
+    document.body.dataset.theme = effectiveTheme
     try { localStorage.setItem('wanxin-theme', theme) } catch { /* 隐私模式下静默跳过 */ }
-  }, [theme])
+  }, [theme, effectiveTheme])
   const foyer = useRef<HTMLDivElement>(null)
   const [returnFromCards, setReturnFromCards] = useState<'chat' | 'discover'>('chat')
   const [failed, setFailed] = useState<Submission | null>(null)
@@ -315,12 +358,12 @@ function App() {
     let active = true
     const timer = window.setTimeout(() => {
       const pack = CHARACTER_PACKS[cid].find(p => p.id === avatarV3.packId) ?? CHARACTER_PACKS[cid][0]
-      void renderPackSnapshot(pack, avatarV3, 256, theme as AtmosphereKey).then(url => {
+      void renderPackSnapshot(pack, avatarV3, 256, effectiveTheme as AtmosphereKey).then(url => {
         if (active && url) setAvatarImage(url)
       })
     }, 160)
     return () => { active = false; window.clearTimeout(timer) }
-  }, [avatarV3, theme, character?.id, showAvatarSnapshot])
+  }, [avatarV3, effectiveTheme, character?.id, showAvatarSnapshot])
   // 门页三角色默认形象快照（按角色 + 主题缓存）
   useEffect(() => {
     if (screen !== 'gate' || !characters.length) return
@@ -329,12 +372,12 @@ function App() {
       if (!isCharacterId(item.id)) return [item.id, ''] as const
       const config = defaultConfigV3(item.id)
       const pack = CHARACTER_PACKS[item.id][0]
-      return [item.id, await renderPackSnapshot(pack, config, 256, theme as AtmosphereKey)] as const
+      return [item.id, await renderPackSnapshot(pack, config, 256, effectiveTheme as AtmosphereKey)] as const
     })).then(entries => {
       if (active) setDefaultShots(Object.fromEntries(entries.filter(([, url]) => url)))
     })
     return () => { active = false }
-  }, [characters, theme, screen])
+  }, [characters, effectiveTheme, screen])
   const avatarNode = (size: number, glow = false) => avatarImage
     ? <img className={'avatar av3-photo' + (glow ? ' glow' : '')} src={avatarImage} width={size} height={size} alt="" aria-hidden="true" />
     : <Avatar config={CHARACTER_DEFAULT_AVATAR[character?.id ?? 'lin-zhou'] ?? FALLBACK_AVATAR} size={size} glow={glow} />
@@ -738,6 +781,7 @@ function App() {
   async function clearSession() {
     if (!window.confirm(`清除与${character?.name ?? '角色'}的聊天记录和全部共同经历？`) ||
         !window.confirm('清除后无法恢复。确认清除？')) return
+    storeDraft('wanxin-draft', '')
     await cardAction(async () => {
       await api('session', undefined, 'DELETE')
       setMessages([])
@@ -798,12 +842,12 @@ function App() {
   }
 
   const showAdmission = admissionNeeded && screen !== 'gate'
-  return <main data-theme={theme} className={screen === 'chat' ? 'shell chat' : 'shell discovery'}>
+  return <main data-theme={effectiveTheme} className={screen === 'chat' ? 'shell chat' : 'shell discovery'}>
     {screen === 'chat' ? <>
       <header className="chat-header">
         <button type="button" disabled={busy} onClick={() => { setError(''); setScreen('discover') }}>返回</button>
         <div className="chat-who"><span className="chat-who-stage">{avatarReady && isCharacterId(character?.id)
-          ? <LiveStage characterId={character.id} config={avatarV3} atmosphere={theme as AtmosphereKey} talking={busy} parallax={0} className="av25-chat-head" />
+          ? <LiveStage characterId={character.id} config={avatarV3} atmosphere={effectiveTheme as AtmosphereKey} talking={busy} parallax={0} className="av25-chat-head" />
           : avatarNode(38)}</span><span><strong>{character?.name ?? '角色'}</strong><small>AI 虚构角色</small></span></div>
         <button type="button" disabled={busy} onClick={() => { setReturnFromCards('chat'); void cardAction(showCards) }} className="icon-btn" aria-label="共同经历" title="共同经历"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="6.5" width="17" height="12" rx="2.5" /><path d="m4.5 8.5 7.5 5.5 7.5-5.5" /></svg></button>
         <details ref={chatMenu} className="chat-menu"><summary ref={chatMenuTrigger}>菜单</summary>
@@ -825,6 +869,8 @@ function App() {
           {message.role === 'assistant' && <span className="bubble-avatar" aria-hidden="true">{avatarNode(30, true)}</span>}
           <div id={'message-' + message.id} tabIndex={-1} className={'bubble ' + message.role + (highlighted === message.id ? ' source-highlight' : '')}>
             {message.content}
+            {message.status === 'complete' && <button type="button" className="bubble-copy" disabled={busy}
+              onClick={() => { void copyText(message.content).then(done => setNotice(done ? '已复制这句话。' : '复制没有成功，可以长按气泡手动选择文字。')) }}>复制</button>}
             {message.role === 'assistant' && message.status === 'complete' && <MessageReaction value={reactions[message.id]}
               disabled={reactionBusy || busy} onChange={reaction => void reactToMessage(message.id, reaction)}
               onContinue={() => input.current?.focus()} />}
@@ -838,6 +884,10 @@ function App() {
                   setMessageMenu(messageMenu === message.id ? null : message.id)
                 }}>···</button>
               {messageMenu === message.id && <div className="message-popover" id="message-menu" role="menu" aria-label="消息操作" ref={menuPanel}>
+                <button type="button" role="menuitem" onClick={() => {
+                  closeMessageMenu()
+                  void copyText(message.content).then(done => setNotice(done ? '已复制这句话。' : '复制没有成功，可以长按气泡手动选择文字。'))
+                }}>复制消息</button>
                 <button type="button" role="menuitem" onClick={() => {
                   closeMessageMenu()
                   void cardAction(() => previewCard(message))
@@ -1091,11 +1141,11 @@ function App() {
       </section>}
       {screen === 'me' && <MeScreen api={api} onError={message => setError(message)} character={character} refreshHome={reloadHome} home={home} avatar={avatarNode(72, true)} onEditAvatar={() => { setAvatarReturn('me'); setError(''); setScreen('avatar') }} />}
       {screen === 'moments' && <MomentsScreen api={api} onError={message => setError(message)} character={character} avatar={avatarNode(34)} />}
-      {screen === 'avatar' && <AvatarScreen api={api} onError={message => setError(message)} characterId={character?.id} characterName={character?.name ?? 'TA'} theme={theme as AtmosphereKey} bondLevel={home?.bond.level ?? bond?.level ?? 1} onSaved={config => {
+      {screen === 'avatar' && <AvatarScreen api={api} onError={message => setError(message)} characterId={character?.id} characterName={character?.name ?? 'TA'} theme={effectiveTheme as AtmosphereKey} bondLevel={home?.bond.level ?? bond?.level ?? 1} onSaved={config => {
         setAvatarRaw(config as unknown as Record<string, unknown>)
         const cid = isCharacterId(character?.id) ? character.id : 'lin-zhou'
         const pack = CHARACTER_PACKS[cid].find(p => p.id === config.packId) ?? CHARACTER_PACKS[cid][0]
-        void renderPackSnapshot(pack, config, 256, theme as AtmosphereKey).then(url => { if (url) setAvatarImage(url) })
+        void renderPackSnapshot(pack, config, 256, effectiveTheme as AtmosphereKey).then(url => { if (url) setAvatarImage(url) })
       }} onClose={() => { setError(''); setScreen(avatarReturn) }} />}
       {screen === 'services' && <ServicesScreen api={api} onError={message => setError(message)} services={services} />}
       {screen === 'interactions' && <InteractionScreen api={api} character={character?.name ?? '角色'}

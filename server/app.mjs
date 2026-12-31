@@ -6,6 +6,7 @@ import { createAnalytics } from './analytics.mjs'
 import { characters, defaultCharacterId, characterById, summarizeCharacter } from './characters.js'
 import { createFeatures } from './features.mjs'
 import { createInteractions } from './interactions.mjs'
+import { crisisHint } from './safety.mjs'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
@@ -19,7 +20,7 @@ async function readBody(request) {
   try { return JSON.parse(body) } catch { return null }
 }
 
-export function createApp(filename, reply, { secure = false, timeoutMs = 15000, weather, access, logger, clock = () => new Date(), summarize } = {}) {
+export function createApp(filename, reply, { secure = false, timeoutMs = 15000, weather, access, logger, clock = () => new Date(), summarize, careSchedule } = {}) {
   if (!access) throw new Error('Explicit access policy required')
   if (access.mode === 'invitation' && filename === ':memory:') throw new Error('Controlled mode requires persistent storage')
   const release = filename !== ':memory:' ? acquireInstanceLock(filename) : () => {}
@@ -177,6 +178,9 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
   }
 
   async function generate(threadId, key, user, requestId, card, attempt, job) {
+    // P0-6 危机安全护栏：命中求救信号时，回复优先于角色沉浸地陪伴与转介，且不为这条消息提取记忆。
+    const crisis = crisisHint(user.content)
+    if (crisis) { try { analytics.record(key, 'crisis_flag') } catch { /* 埋点失败不影响回复 */ } }
     const context = db.prepare(`
       SELECT id, role, content FROM (
         SELECT rowid, id, role, content FROM messages
@@ -208,11 +212,11 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
         // Persona follows the thread's character; unknown characters fall back to 林舟.
         const characterId = threadCharacter.get(threadId)?.characterId
         const persona = characterById(characterId)?.persona ?? characterById(defaultCharacterId).persona
-        // M4 记忆注入：把 TA 已记得的事追加进人设，自然呼应、不复述。
+        // M4 记忆注入：把 TA 已记得的事追加进人设，自然呼应、不复述；危机状态下附加安全指引。
         const memoryList = features.memoriesOf(threadId)
-        const system = memoryList.length
+        const system = (memoryList.length
           ? persona + '\n关于她，你已经记得这些事（在合适的时机自然呼应，不要罗列或原样复述）：' + memoryList.slice(0, 8).map(fact => '「' + fact + '」').join('')
-          : persona
+          : persona) + (crisis ?? '')
         return reply(modelMessages, controller.signal, system)
       }).then(content => {
         if (typeof content !== 'string' || !content.trim()) throw new Error('Empty model reply')
@@ -253,8 +257,8 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
         db.exec('ROLLBACK')
         throw error
       }
-      // M4 记忆提取：回复完成后异步提取（fire-and-forget，不阻塞响应，永不抛错）。
-      if (!memoryAtSend.paused) {
+      // M4 记忆提取：回复完成后异步提取（fire-and-forget，不阻塞响应，永不抛错）；危机消息不提取。
+      if (!memoryAtSend.paused && !crisis) {
         void features.remember({ key }, threadId, user.content, user.id, memoryAtSend.version)
       }
       return true
@@ -354,8 +358,8 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
       const handled = handleInteraction({ method: request.method, body, threadId, characterId: threadRow.characterId, key })
       return json(response, handled.status, handled.data)
     }
-    // 陪伴功能路由（羁绊/心情/朋友圈/形象/信箱/愿望/纪念日/礼物/生活服务）
-    if (/^\/api\/(bond|mood|home|moments|avatar|services|letters|anniversaries|wishes|gifts|memories|feedback)(\/|$)/.test(url.pathname)) {
+    // 陪伴功能路由（羁绊/心情/朋友圈/形象/信箱/愿望/纪念日/礼物/生活服务/数据导出）
+    if (/^\/api\/(bond|mood|home|moments|avatar|services|letters|anniversaries|wishes|gifts|memories|feedback|export)(\/|$)/.test(url.pathname)) {
       if (!threadId) return json(response, 403, { error: '请先确认成年' })
       const featureBody = ['POST', 'PATCH', 'PUT'].includes(request.method) ? await readBody(request) : null
       const handled = await features.handle({ method: request.method, url, pathname: url.pathname, body: featureBody, threadId, key })
@@ -479,6 +483,32 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
     return json(response, complete ? 200 : 503, { messages: history.all(threadId) })
   }
 
+  /* ---------- P0-4 定时小纸条（服务进程内置调度，替代外部 cron） ----------
+   * 每小时静默扫一遍：只为近 activeDays 天活跃的线程预生成当日小纸条，
+   * 让「人不打开 App 也有纸条等着」。退避与休台规则：
+   * - 凌晨 quietStart~quietEnd 点（上海时区）电台休台，不生成；
+   * - 模型暂时失败时不落 fallback（下次再试），用户主动打开玄关时才即时兜底。 */
+  function startCareSchedule({ intervalMs = 3600000, activeDays = 14, quietStart = 1, quietEnd = 7 }) {
+    const shanghaiHour = () => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: 'numeric', hour12: false }).format(clock()))
+    async function sweep() {
+      if (shanghaiHour() >= quietStart && shanghaiHour() < quietEnd) return
+      const activeSince = new Date(clock().getTime() - activeDays * 86400000).toISOString()
+      const threads = db.prepare(`
+        SELECT t.id AS threadId, t.visitorId AS visitorId, t.characterId AS characterId FROM threads t
+        WHERE EXISTS (SELECT 1 FROM messages WHERE messages.threadId = t.id AND createdAt >= ?)
+      `).all(activeSince)
+      for (const row of threads) {
+        try {
+          // 角色人设跟随线程角色，未知角色回退林舟（与消息链路一致）
+          const persona = characterById(row.characterId)?.persona ?? characterById(defaultCharacterId).persona
+          await features.careFor({ key: row.visitorId }, row.threadId, persona || '', { persistFallback: false })
+        } catch { /* 定时任务静默失败，等待下次扫描 */ }
+      }
+    }
+    const timer = setInterval(() => { void sweep().catch(() => {}) }, intervalMs)
+    timer.unref?.()
+    server.on('close', () => clearInterval(timer))
+  }
   const server = createServer((request, response) => {
     handle(request, response).catch(error => {
       if (error instanceof ControlError) {
@@ -488,6 +518,7 @@ export function createApp(filename, reply, { secure = false, timeoutMs = 15000, 
       json(response, 500, { error: '请求暂时无法完成' })
     })
   })
+  if (careSchedule) startCareSchedule(careSchedule)
   server.on('close', () => {
     const close = () => { db.close(); release() }
     if (pending.size) Promise.allSettled([...pending.values()].map(job => job.settled)).then(close)

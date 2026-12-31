@@ -59,7 +59,8 @@ test('过期邀请及可信单代理验证；头部不得自选限流来源', t 
   const db = new DatabaseSync(':memory:')
   f.after(() => db.close())
   db.exec('PRAGMA foreign_keys=ON; CREATE TABLE visitors(id TEXT PRIMARY KEY); INSERT INTO visitors VALUES (\'v\');')
-  const expired = createAccess(db, f.policy, () => new Date('2026-12-01T00:00:00Z'))
+  // fixture 邀请有效期现为 2020→2030，过期场景用 2030 之后的时钟构造
+  const expired = createAccess(db, f.policy, () => new Date('2030-06-01T00:00:00Z'))
   assert.throws(() => expired.redeem('v', f.token), { code: 'invitation_required' })
   const policy = loadPolicy({ ...f.env, ACCESS_PROXY_MODE: 'single-proxy', ACCESS_PROXY_ADDRESS: '127.0.0.1' })
   const access = createAccess(db, policy, () => new Date('2026-11-26T00:00:00Z'))

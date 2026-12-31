@@ -10,8 +10,9 @@ export function fixture(t) {
   t.after(() => { try { for (const fn of cleanups.reverse()) fn() } finally { rmSync(dir, { recursive: true, force: true }) } })
   const file = join(dir, 'invites.json')
   const token = 'a'.repeat(64)
+  // 有效期放远未来：fixture 供多条测试复用，真实时间推进不应让邀请过期（2026-12-01 后曾让两条受控测试误挂）
   const invite = { tokenId: 'ticket-1', subjectId: 'trial-1', version: 1, digest: hash(token), enabled: true,
-    notBefore: '2026-11-01T00:00:00Z', expiresAt: '2026-12-01T00:00:00Z', maxRedemptions: 1 }
+    notBefore: '2020-01-01T00:00:00Z', expiresAt: '2030-01-01T00:00:00Z', maxRedemptions: 1 }
   const save = (invites = [invite]) => writeFileSync(file, JSON.stringify({ invites }))
   save()
   const env = { APP_ACCESS_MODE: 'invitation', MODEL_MODE: 'stub', PUBLIC_ORIGIN: 'https://trial.example',
