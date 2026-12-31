@@ -16,3 +16,5 @@ data/
 .agentsroom/fork-context-*.txt
 .agentsroom/transfer-context-*.txt
 .agentsroom/handoff-context-*.txt
+private-local/
+.local-run/

@@ -297,3 +297,12 @@ stage12 记忆系统的管理面补全与健壮性兜底，提交 e10649d：
 - 候选 `5ca74e9` 将三个重复入口合并为「3D 捏捏」。其他预览保留在折叠区，切回主编辑器保留调整。83 项测试、构建和 320px／390px 浏览器回归通过。
 - 前端原子切换，nginx 复核了 80 个文件，摘要为 `fc618728aed71414ff18c61ea518b42ee6d18af9ffdf78185715f57139e1d506`。公网首页、主脚本、捏捏模块及邀请码准入通过验证。后端服务持续 active。
 - 上一版前端保留在 `/var/www/wanxin-frontend-before-5ca74e9`。
+
+## 附录 · P0 体验打磨版与本地化迁移（第十二次发版记录 · 2026-12-31）
+
+- **生产服务器到期事件（如实记录）**：原生产服务器 `101.42.26.83` 已到期释放。探测证据：ping 通但 22 端口主机密钥全新（ED25519 指纹 `m7JdRW/8…`，与 known_hosts 不符）、本机公钥被拒（`Permission denied (publickey)`）、80 端口关闭、晚信服务与数据全部不可达。原生产 SQLite（用户会话、记忆、邀请兑换记录）与 `/var/www/wanxin/private/invites.json` 邀请名单大概率已随实例丢失。经用户确认：原服务器到期，改为本地部署。
+- **第十二次发版内容（候选 `f10dad8`）**：P0 体验打磨六项——①聊天/朋友圈草稿 localStorage 持久化；②气泡复制（Clipboard API + HTTP 非安全上下文 execCommand 降级）；③主题小铺「跟随系统」（prefers-color-scheme 夜航/晨间自动切换）；④数据导出 `GET /api/export`（12 类数据聚合成 JSON 备份，「我的」页一键下载）；⑤定时小纸条改为服务进程内置调度（每小时扫描近 14 天活跃线程，上海 1–7 点休台，模型失败不固化 fallback）；⑥危机安全护栏 `server/safety.mjs`（求救信号关键词命中时系统提示附加优先于角色沉浸的关怀与心理援助热线转介，聊天与心情打卡双链路，且不为该消息提取记忆）。
+- **测试**：全量 91/91 通过（新增 safety/care-schedule/export 用例）。修复测试基建「时间炸弹」：fixture 邀请 `expiresAt 2026-12-01` 过期导致两条受控测试自 12 月起误挂（已放远未来），`tests/access.test.mjs` 过期场景时钟同步改为 2030-06。
+- **本地生产化运行（新方案）**：`scripts/deploy/start-local.sh` 一键启动（受控邀请 API 127.0.0.1:3001 + 生产构建 dist 经 vite preview :8199 反代），`stop-local.sh` 停止。地址 `http://localhost:8199/`。配置在本地 `.env`（gitignore，含 64 位 HMAC secret），邀请名单 `private-local/invites.json`（0600，gitignore），数据 `data/wanxin-local.sqlite`。新生成 10 张本地邀请（`local-token-01..10`，有效期至 2027-12-31，密文存 `.temp/invite-local/token-XX/invite-secret.txt`，已登记 0600）；token-01 已由端到端验证消耗，剩 9 张。当前 `MODEL_MODE=stub`（合成回复），提供 `MODEL_API_URL/MODEL_NAME/MODEL_API_KEY` 后即可切真实模型。
+- **端到端验证**：Node Playwright 脚本（token 不落对话与日志）完成 邀请码兑换 → 成年确认 → 玄关渲染全链路，`enteredFoyer:true`、页面错误 0，截图 `docs/verification/stage-p0-design/local-prod-foyer.png`；dev 环境另有 3 张功能验证截图（跟随系统/气泡复制/数据导出）。
+- **未完成与阻塞**：`git push` 因当前网络无法路由 github.com:443 失败（`No route to host`/连接超时），需代理环境后重推；公网访问需新服务器或内网穿透（用户决策）。上一版回滚指针随原服务器丢失；本地方案以 git 提交 `f10dad8` 为唯一还原点。
