@@ -1,0 +1,49 @@
+# 晚信项目总控协调规约（PM 席位）
+
+> 生效时间：2026-12-31 ｜ 制定人：总控 PM Agent ｜ 适用范围：当前工作空间内三个并行会话
+> 任何后续会话开工前，必须先读本文件并遵守边界。
+
+## 1. 并行任务登记
+
+| 编号 | 会话 ID | 任务 | 状态(2026-12-31) | 产出形态 |
+|---|---|---|---|---|
+| T1 | ses_de8ff840fffealEj9EJZ5zz230 | 读取工作空间并制定开发计划 | running | 计划文档（docs/ 或根目录） |
+| T2 | ses_d351f99f1ffeTDHu4MfcuR76yP | uni-app 前端重构适配 | idle（未动工） | 独立 uni-app 工程 |
+| T3 | ses_de587ab6bffeIR71HTGO0g2O8f | 万信人物形象与功能设计 | running | 现有工程内迭代 + 设计文档 |
+
+## 2. 写入边界（冲突防控核心）
+
+**T3（人物形象与功能设计）——现有工程唯一写入者：**
+- 白名单：`src/**`、`server/**`、`public/**`、`docs/design/**`、`tests/**`
+- 已确认在途改动：`server/safety.mjs`（新增，危机安全护栏 P0-6）、`server/app.mjs`、`server/features.mjs`、`server/index.mjs`、`src/ui/avatar3d.ts`（NPR 插画渲染）、`src/ui/main.tsx`
+- 禁区：`package.json`、`vite.config.mts`、`index.html`、`uniapp/**`（T2 领地）、`docs/pm-coordination-20261231.md`（本文件）
+
+**T2（uni-app 重构）——独立目录隔离：**
+- 白名单：`uniapp/**`（新建目录，含独立 package.json、vite/uni-app 配置、源码、依赖）
+- 禁区（绝对禁止写入）：`src/**`、`server/**`、`public/**`、根 `package.json`、`vite.config.mts`、`index.html`、`docs/**`、`tests/**`
+- 说明：uni-app 与现有 Vite+React 工程是两套技术栈，必须从零独立搭建，不得就地迁移或改造现有 src/。现有工程已上线受控试用（101.42.26.83），T3 正在其上迭代，就地迁移 = 直接冲突。
+
+**T1（开发计划）——只读 + 文档产出：**
+- 白名单：`docs/plans/**`（新建）或根目录 `*.md` 计划文件
+- 禁区：一切代码文件（src/、server/、uniapp/、public/、tests/）与配置文件
+- 计划必须以「T2/T3 实际产出」为输入之一，不得虚构未发生的改动。
+
+## 3. 共享资源与接口契约
+
+1. **人物资产**：T3 产出的造型包/SVG/提示词固定放 `public/` 或 `docs/design/`，路径即接口；T2 只读引用，不得复制改写。
+2. **角色数据结构**：`server/characters.js`（角色 id、persona、开场）由 T3 维护，T2 在 uni-app 内以只读快照方式引用，字段变更由 T3 通知 PM 统一同步。
+3. **角色名单基准**：林舟 / 顾川 / 孙晚（见 README），任何任务不得私自增删角色。
+4. **根 package.json**：冻结。T2 的依赖写进 `uniapp/package.json`，不得向根 package.json 追加 scripts/dependencies。
+5. **`.temp/`**：各任务自建子目录（T2 用 `.temp/uniapp/`，T3 用 `.temp/avatar-npr/` 等），互不清理对方目录。
+
+## 4. 依赖与合流顺序
+
+- T3 先行完成现有工程迭代（不依赖他人）；
+- T2 可与 T3 并行（独立目录无写冲突），但**角色设定、文案、视觉规范以 T3 的设计文档为准**，T3 文档未出前 T2 先搭工程骨架、放占位内容；
+- T1 的开发计划最后收口，输入 = 现有工程基线 + T2/T3 产出，作为三线合并后的总路线图。
+
+## 5. 越界处理
+
+PM（总控会话）周期巡检 `git status`：任一任务越界写入他人禁区，PM 有权将该改动回滚或搬移到其白名单目录，并在总控报告中记录。
+
+> AI生成

@@ -118,8 +118,8 @@ export const BODY_SLIDERS: SliderMeta[] = [
 /* ---------- 三角色默认形象（按已定稿设计稿：林舟A / 顾川A / 孙晚B） ---------- */
 const merge = <T extends object>(defaults: T, override: Partial<T> | undefined): T =>
   ({ ...defaults, ...(override ?? {}) }) as T
-const DEFAULT_SKIN: SkinParams = { tone: { h: 28, s: 42, l: 86 }, blush: 30, lipTint: { h: 6, s: 32, l: 58 }, freckles: 'none' }
-const DEFAULT_HAIR: HairParams = { style: 'wavy-mid', bangs: 'airy', color: { h: 228, s: 26, l: 13 }, highlight: 0, length: 0, volume: 0, curl: 0 }
+const DEFAULT_SKIN: SkinParams = { tone: { h: 28, s: 52, l: 80 }, blush: 30, lipTint: { h: 6, s: 32, l: 58 }, freckles: 'none' }
+const DEFAULT_HAIR: HairParams = { style: 'wavy-mid', bangs: 'airy', color: { h: 20, s: 8, l: 16 }, highlight: 0, length: 0, volume: 0, curl: 0 }
 const DEFAULT_OUTFIT: OutfitParams = { top: 'knit-round', topColor: { h: 42, s: 24, l: 92 }, outer: 'none', outerColor: { h: 222, s: 38, l: 30 } }
 
 const base = (over: {
@@ -151,8 +151,8 @@ export const CHARACTER_DEFAULTS_V2: Record<string, AvatarConfigV2> = {
     eyes: { eyeSize: 5, eyeTilt: 10, lidCrease: 12, smileBand: 8, browCurve: 10, browThick: 4, iris: 'brown' },
     nose: { bridge: 14, bridgeWidth: -8, tip: -2, ala: -6, noseLength: 0 },
     lips: { upperLip: -6, lowerLip: 2, mouthWidth: 16, corner: 22, cupidsBow: 2 },
-    skin: { tone: { h: 23, s: 62, l: 84 }, blush: 20, lipTint: { h: 9, s: 48, l: 69 } },
-    hair: { style: 'radio-waves', bangs: 'curtain', color: { h: 25, s: 24, l: 19 }, length: -12, volume: 6, curl: 16 },
+    skin: { tone: { h: 28, s: 55, l: 80 }, blush: 20, lipTint: { h: 9, s: 48, l: 69 } },
+    hair: { style: 'radio-waves', bangs: 'curtain', color: { h: 20, s: 8, l: 16 }, length: -12, volume: 6, curl: 16 },
     body: { shoulderWidth: -4, neckLength: 8, chestDepth: -8 },
     outfit: { top: 'knit-round', topColor: { h: 42, s: 24, l: 92 }, outer: 'cardigan', outerColor: { h: 30, s: 46, l: 80 } },
     accessories: ['headphones'],
@@ -163,10 +163,10 @@ export const CHARACTER_DEFAULTS_V2: Record<string, AvatarConfigV2> = {
     eyes: { eyeSize: -8, eyeTilt: 4, lidCrease: 6, smileBand: 0, browHeight: 8, browSpace: -4, browCurve: -14, browThick: 6, iris: 'brown' },
     nose: { bridge: 20, bridgeWidth: -6, tip: -6, ala: -8, noseLength: 14 },
     lips: { upperLip: -4, lowerLip: -2, mouthWidth: 4, corner: -16, cupidsBow: 0 },
-    skin: { tone: { h: 210, s: 28, l: 84 }, blush: 12, lipTint: { h: 14, s: 30, l: 70 } },
-    hair: { style: 'short-clean', bangs: 'none', color: { h: 228, s: 26, l: 13 }, length: -20, volume: -6, curl: 0 },
+    skin: { tone: { h: 24, s: 40, l: 80 }, blush: 12, lipTint: { h: 14, s: 30, l: 70 } },
+    hair: { style: 'short-clean', bangs: 'none', color: { h: 220, s: 6, l: 20 }, length: -20, volume: -6, curl: 0 },
     body: { shoulderWidth: 6, neckLength: 10, chestDepth: 0 },
-    outfit: { top: 'turtleneck', topColor: { h: 24, s: 38, l: 28 }, outer: 'vest', outerColor: { h: 158, s: 28, l: 26 } },
+    outfit: { top: 'turtleneck', topColor: { h: 20, s: 18, l: 28 }, outer: 'vest', outerColor: { h: 158, s: 28, l: 26 } },
     accessories: ['glasses-round'],
   }),
   // 孙晚：月白连帽卫衣 + 灰蓝工装 + 星形发夹，长直发八字刘海，清冷灵动
@@ -175,10 +175,10 @@ export const CHARACTER_DEFAULTS_V2: Record<string, AvatarConfigV2> = {
     eyes: { eyeSize: 16, eyeTilt: 8, lidCrease: 18, smileBand: 10, browCurve: 14, browThick: -10, iris: 'dark-brown' },
     nose: { bridge: 12, bridgeWidth: -12, tip: -8, ala: -8, noseLength: 8 },
     lips: { upperLip: 4, lowerLip: 10, mouthWidth: -12, corner: 10, cupidsBow: 10 },
-    skin: { tone: { h: 210, s: 30, l: 87 }, blush: 42, lipTint: { h: 352, s: 42, l: 60 } },
-    hair: { style: 'long-straight', bangs: 'curtain', color: { h: 228, s: 26, l: 12 }, length: 20, volume: 6, curl: 0 },
+    skin: { tone: { h: 26, s: 40, l: 82 }, blush: 42, lipTint: { h: 352, s: 42, l: 60 } },
+    hair: { style: 'long-straight', bangs: 'curtain', color: { h: 230, s: 5, l: 20 }, length: 20, volume: 6, curl: 0 },
     body: { shoulderWidth: -14, neckLength: 6, chestDepth: -8 },
-    outfit: { top: 'hoodie', topColor: { h: 210, s: 20, l: 90 }, outer: 'jacket', outerColor: { h: 204, s: 22, l: 62 } },
+    outfit: { top: 'hoodie', topColor: { h: 210, s: 20, l: 90 }, outer: 'jacket', outerColor: { h: 210, s: 10, l: 64 } },
     accessories: ['star-pin', 'camera'],
   }),
 }

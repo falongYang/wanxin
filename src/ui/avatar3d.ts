@@ -26,6 +26,81 @@ const lighten = (hex: string, amount: number) => {
 }
 const hsl = (value: HSL) => new THREE.Color(hslToHex(value))
 
+/* ---------- NPR 插画渲染核心（toon 色阶 + 描边） ----------
+   插画质感的本质是「每色 3-4 层平涂色阶 + 区域深化描边」。
+   本区把 PBR 的连续光照替换为 toon ramp（gradientMap 分阶采样），
+   并为每个体积网格自动叠加 inverted-hull 描边壳。 */
+export type ToonRamp = 'skin' | 'soft' | 'hard' | 'silk'
+
+// 4 档 ramp：skin 5 阶渐进（肤色要柔），soft 4 阶，hard 3 阶（衣物发丝利落切分），silk 高光前移
+const RAMP_STEPS: Record<ToonRamp, number[]> = {
+  skin: [0.46, 0.64, 0.78, 0.90, 1.00],
+  soft: [0.40, 0.62, 0.86, 1.00],
+  hard: [0.36, 0.66, 1.00],
+  silk: [0.52, 0.72, 0.92, 1.08],
+}
+const gradientCache = new Map<ToonRamp, THREE.DataTexture>()
+// 描边墨色：插画勾线用暖墨，不用纯黑（纯黑在浅色主题下太凶）
+const INK = new THREE.Color('#1c1418')
+function gradientFor(kind: ToonRamp): THREE.DataTexture {
+  let texture = gradientCache.get(kind)
+  if (texture) return texture
+  const steps = RAMP_STEPS[kind]
+  const data = new Uint8Array(steps.length)
+  steps.forEach((v, i) => { data[i] = Math.round(clamp(v, 0, 1.08) * 255) })
+  texture = new THREE.DataTexture(data, steps.length, 1, THREE.RedFormat)
+  // skin/soft 用 Linear 让阶层间有轻微插值（肤色柔软），hard 用 Nearest 保持利落边缘
+  texture.minFilter = texture.magFilter = kind === 'hard' ? THREE.NearestFilter : THREE.LinearFilter
+  texture.colorSpace = THREE.NoColorSpace
+  texture.needsUpdate = true
+  gradientCache.set(kind, texture)
+  return texture
+}
+
+// 插画质感 toon 材质：兼容旧 MeshStandardMaterial 调用位（剔除 PBR 专属参数后落到 MeshToonMaterial）
+export class ToonMat extends THREE.MeshToonMaterial {
+  constructor(params: Record<string, unknown> & { ramp?: ToonRamp } = {}) {
+    const { ramp = 'soft', roughness, metalness, normalMap, normalScale, sheen, sheenColor, clearcoat, ...rest } = params as Record<string, unknown>
+    super({ ...(rest as THREE.MeshToonMaterialParameters), gradientMap: gradientFor(ramp as ToonRamp) })
+  }
+}
+
+// 描边壳材质：沿法线膨胀的背面壳（inverted hull），色取基色深化——与插画「区域深化描边」一致
+function outlineMaterial(base: THREE.Color, thickness: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uThickness: { value: thickness },
+      uColor: { value: base.clone().lerp(INK, 0.72) },
+    },
+    vertexShader: `
+      uniform float uThickness;
+      void main() {
+        vec3 pos = position + normal * uThickness;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      void main() { gl_FragColor = vec4(uColor, 1.0); }`,
+    side: THREE.BackSide,
+  })
+}
+
+// 为体积网格自动加描边壳；小件（几何半径过小）与半透明件跳过，避免脏线
+function attachOutline(mesh: THREE.Mesh, thickness = 0.016) {
+  const geometry = mesh.geometry as THREE.BufferGeometry
+  if (!geometry.boundingSphere) geometry.computeBoundingSphere()
+  const radius = geometry.boundingSphere?.radius ?? 0
+  if (radius < 0.085) return
+  const material = mesh.material as THREE.Material & { opacity?: number }
+  if (material.transparent && (material.opacity ?? 1) < 0.9) return
+  if (material instanceof THREE.ShaderMaterial) return
+  const base = (material as THREE.MeshToonMaterial).color ?? new THREE.Color('#888888')
+  const shell = new THREE.Mesh(geometry, outlineMaterial(base, thickness))
+  shell.renderOrder = -1
+  shell.userData.isOutline = true
+  mesh.add(shell)
+}
+
 export type PickRegion = 'face' | 'eyes' | 'nose' | 'lips' | 'hair' | 'outfit' | 'accessory'
 export type EngineTheme = 'night' | 'morning' | 'sakura' | 'cream' | 'mint'
 type Lighting = {
@@ -448,7 +523,7 @@ function buildHair(config: AvatarConfigV2, material: THREE.Material): { group: T
       group.add(strand)
     }
   }
-  if (material instanceof THREE.MeshStandardMaterial) material.vertexColors = false
+  if (material instanceof ToonMat) material.vertexColors = false
   switch (style) {
     case 'radio-waves': {
       group.add(hairCap(material, .64, -.22))
@@ -482,7 +557,7 @@ function buildHair(config: AvatarConfigV2, material: THREE.Material): { group: T
       ]) {
         group.add(radioLock(material, phi, fall + length * .002, sweep, width))
       }
-      if (material instanceof THREE.MeshStandardMaterial) material.vertexColors = true
+      if (material instanceof ToonMat) material.vertexColors = true
       group.traverse(object => {
         if (!(object instanceof THREE.Mesh) || object.geometry.hasAttribute('color')) return
         const values = new Float32Array(object.geometry.getAttribute('position').count * 3).fill(.83)
@@ -590,7 +665,7 @@ function buildHair(config: AvatarConfigV2, material: THREE.Material): { group: T
   group.add(bangsGroup)
   if (config.hair.highlight > 0) {
     const highlightMat = material.clone()
-    ;(highlightMat as THREE.MeshStandardMaterial).color = hsl(config.hair.color).lerp(new THREE.Color('#f4e6c8'), config.hair.highlight * 0.004)
+    ;(highlightMat as ToonMat).color = hsl(config.hair.color).lerp(new THREE.Color('#f4e6c8'), config.hair.highlight * 0.004)
     for (const side of [-1, 1]) {
       const strand = sideStrand(highlightMat, side, new THREE.Vector3(side * 0.5, 0.55, 0.5), new THREE.Vector3(side * 0.62, 0.0, 0.35), 0.022, 0.012)
       group.add(strand)
@@ -606,8 +681,8 @@ type AvatarParts = {
   headMesh: THREE.Mesh
   eyeGroups: { group: THREE.Group; gaze: THREE.Group; lid: THREE.Object3D; smileBand: THREE.Object3D }[]
   brows: THREE.Object3D[]
-  browMaterial: THREE.MeshStandardMaterial
-  lashMaterial: THREE.MeshStandardMaterial
+  browMaterial: ToonMat
+  lashMaterial: ToonMat
   lipGroup: THREE.Group
   mouthLine: THREE.Mesh
   hair: THREE.Group
@@ -616,11 +691,11 @@ type AvatarParts = {
   glasses: THREE.Group | null
   freckles: THREE.InstancedMesh | null
   blushDiscs: THREE.Mesh[]
-  skinMaterial: THREE.MeshStandardMaterial
-  faceMaterial: THREE.MeshStandardMaterial
-  hairMaterial: THREE.MeshStandardMaterial
-  lipMaterial: THREE.MeshStandardMaterial
-  outfitMaterials: THREE.MeshStandardMaterial[]
+  skinMaterial: ToonMat
+  faceMaterial: ToonMat
+  hairMaterial: ToonMat
+  lipMaterial: ToonMat
+  outfitMaterials: ToonMat[]
   headBaseP: HeadPicks
 }
 
@@ -647,7 +722,7 @@ function garmentLathe(color: THREE.Color, texture: THREE.CanvasTexture, scaleR =
     new THREE.Vector2(1.02 * scaleR, -1.05 + yOffset),
     new THREE.Vector2(0.60 * scaleR, -1.06 + yOffset),
   ]
-  const material = new THREE.MeshStandardMaterial({ color, roughness: .78, metalness: .02, side: THREE.DoubleSide, map: texture })
+  const material = new ToonMat({ color, roughness: .78, metalness: .02, side: THREE.DoubleSide, map: texture })
   const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile, 48, frontOpening, Math.PI * 2 - frontOpening * 2), material)
   mesh.scale.set(1, 1, 0.86)
   return mesh
@@ -707,7 +782,7 @@ function radioGarment(color: THREE.Color, knit: THREE.CanvasTexture, shoulder: n
     const cut = outer ? radioOpening(t) : 0
     return radioCloth(lerp(cut, 2 * Math.PI - cut, u), t, shoulder, outer)
   }, 100, 54)
-  const material = new THREE.MeshStandardMaterial({ color, roughness: .86, metalness: 0,
+  const material = new ToonMat({ color, roughness: .86, metalness: 0,
     side: THREE.DoubleSide, map: knit, normalMap: knitNormal(knit), normalScale: new THREE.Vector2(.55, .55) })
   return new THREE.Mesh(geometry, material)
 }
@@ -738,7 +813,7 @@ function starShape(radius: number): THREE.Shape {
   return shape
 }
 
-function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMaterial, knit: THREE.CanvasTexture, materials: THREE.MeshStandardMaterial[], radio: boolean): THREE.Group {
+function buildBust(config: AvatarConfigV2, skinMaterial: ToonMat, knit: THREE.CanvasTexture, materials: ToonMat[], radio: boolean): THREE.Group {
   const group = new THREE.Group()
   const { top, outer } = config.outfit
   const shoulder = 1 + config.body.shoulderWidth * 0.0009
@@ -750,20 +825,20 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
   const radioKnit = radio && top === 'knit-round'
   const topMesh = radioKnit ? radioGarment(topColor, knit, shoulder, false) : garmentLathe(topColor, knit, shoulder)
   topMesh.material.name = 'top'
-  group.add(topMesh); materials.push(topMesh.material as THREE.MeshStandardMaterial)
+  group.add(topMesh); materials.push(topMesh.material as ToonMat)
   if (top === 'turtleneck') {
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.345, 0.375, 0.5, 20), new THREE.MeshStandardMaterial({ color: topColor, roughness: .82 }))
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.345, 0.375, 0.5, 20), new ToonMat({ color: topColor, roughness: .82 }))
     collar.position.set(0, 0.32, 0)
-    group.add(collar); materials.push(collar.material as THREE.MeshStandardMaterial)
-    const fold = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.032, 8, 22), (collar.material as THREE.MeshStandardMaterial))
+    group.add(collar); materials.push(collar.material as ToonMat)
+    const fold = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.032, 8, 22), (collar.material as ToonMat))
     fold.rotation.x = Math.PI / 2; fold.position.set(0, 0.55, 0)
     group.add(fold)
   } else if (top === 'hoodie') {
     const hood = new THREE.Mesh(new THREE.SphereGeometry(0.5, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.55),
-      new THREE.MeshStandardMaterial({ color: topColor, roughness: .82, side: THREE.DoubleSide }))
+      new ToonMat({ color: topColor, roughness: .82, side: THREE.DoubleSide }))
     hood.scale.set(1.12, 0.78, 0.9); hood.position.set(0, 0.36, -0.30); hood.rotation.x = -0.55
-    group.add(hood); materials.push(hood.material as THREE.MeshStandardMaterial)
-    const stringMaterial = new THREE.MeshStandardMaterial({ color: topColor.clone().lerp(new THREE.Color('#8a6423'), .35), roughness: .8 })
+    group.add(hood); materials.push(hood.material as ToonMat)
+    const stringMaterial = new ToonMat({ color: topColor.clone().lerp(new THREE.Color('#8a6423'), .35), roughness: .8 })
     for (const side of [-1, 1]) {
       const string = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.34, 8), stringMaterial)
       string.position.set(side * 0.09, 0.22, 0.315)
@@ -773,14 +848,14 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
       group.add(tip)
     }
   } else if (top === 'shirt') {
-    const wingMaterial = new THREE.MeshStandardMaterial({ color: topColor.clone().lerp(new THREE.Color('#ffffff'), .4), roughness: .6 })
+    const wingMaterial = new ToonMat({ color: topColor.clone().lerp(new THREE.Color('#ffffff'), .4), roughness: .6 })
     for (const side of [-1, 1]) {
       const wing = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.02), wingMaterial)
       wing.position.set(side * 0.11, 0.43, 0.26); wing.rotation.set(0.5, side * 0.5, side * 0.25)
       group.add(wing)
     }
     materials.push(wingMaterial)
-    const buttonMaterial = new THREE.MeshStandardMaterial({ color: '#d9bc84', roughness: .4, metalness: .3 })
+    const buttonMaterial = new ToonMat({ color: '#d9bc84', roughness: .4, metalness: .3 })
     for (let i = 0; i < 3; i++) {
       const button = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), buttonMaterial)
       button.position.set(0, 0.28 - i * 0.22, 0.315)
@@ -789,7 +864,7 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
   } else if (top === 'sweater' || top === 'knit-round') {
     const collar = new THREE.Mesh(radioKnit
       ? paramSurface((u, v) => radioCloth(u * Math.PI * 2, v * .105, shoulder, false, .012), 72, 8)
-      : new THREE.TorusGeometry(0.315, 0.05, 8, 22), topMesh.material as THREE.MeshStandardMaterial)
+      : new THREE.TorusGeometry(0.315, 0.05, 8, 22), topMesh.material as ToonMat)
     if (!radioKnit) {
       collar.rotation.x = Math.PI / 2; collar.position.set(0, 0.29, 0)
     }
@@ -802,7 +877,7 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
       : garmentLathe(outerColor, knit, shoulder * 1.035, 0.04, open ? .43 : 0)
     outerMesh.material.name = 'outer'
     if (!radioCardigan) outerMesh.scale.multiplyScalar(1.05)
-    group.add(outerMesh); materials.push(outerMesh.material as THREE.MeshStandardMaterial)
+    group.add(outerMesh); materials.push(outerMesh.material as ToonMat)
     if (open) {
       for (const side of [-1, 1]) {
         const trim = new THREE.Mesh(paramSurface((u, v) => {
@@ -815,12 +890,12 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
           const y = lerp(heights[segment], heights[segment + 1], t - segment) * 1.05
           const angle = side * (.39 + u * .12)
           return new THREE.Vector3(Math.sin(angle) * radius, y, Math.cos(angle) * radius * .86)
-        }, 4, 24), outerMesh.material as THREE.MeshStandardMaterial)
+        }, 4, 24), outerMesh.material as ToonMat)
         group.add(trim)
       }
     }
     if (outer === 'cardigan') {
-      const buttonMaterial = new THREE.MeshStandardMaterial({ color: '#d9bc84', roughness: .4, metalness: .3 })
+      const buttonMaterial = new ToonMat({ color: '#d9bc84', roughness: .4, metalness: .3 })
       for (let i = 0; i < 3; i++) {
         const button = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 8), buttonMaterial)
         const radius = [1.06, 1.20, 1.12][i] * shoulder * 1.035 * 1.064
@@ -833,17 +908,17 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
       }
     }
     if (outer === 'jacket') {
-      const zip = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.62, 0.016), new THREE.MeshStandardMaterial({ color: '#b98f56', roughness: .4, metalness: .5 }))
+      const zip = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.62, 0.016), new ToonMat({ color: '#b98f56', roughness: .4, metalness: .5 }))
       zip.position.set(0, 0.06, 0.34)
       group.add(zip)
       for (const side of [-1, 1]) {
-        const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.1, 0.012), outerMesh.material as THREE.MeshStandardMaterial)
+        const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.1, 0.012), outerMesh.material as ToonMat)
         pocket.position.set(side * 0.30, -0.02, 0.30)
         group.add(pocket)
       }
     }
     if (outer === 'coat' || outer === 'blazer') {
-      const lapelMaterial = outerMesh.material as THREE.MeshStandardMaterial
+      const lapelMaterial = outerMesh.material as ToonMat
       for (const side of [-1, 1]) {
         const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.30, 0.018), lapelMaterial)
         lapel.position.set(side * 0.13, 0.30, 0.315)
@@ -858,13 +933,13 @@ function buildBust(config: AvatarConfigV2, skinMaterial: THREE.MeshStandardMater
   return group
 }
 
-function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: number }, skinHex: string, materials: THREE.MeshStandardMaterial[]): { group: THREE.Group; glasses: THREE.Group | null } {
+function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: number }, skinHex: string, materials: ToonMat[]): { group: THREE.Group; glasses: THREE.Group | null } {
   const group = new THREE.Group()
   let glasses: THREE.Group | null = null
-  const gold = () => new THREE.MeshStandardMaterial({ color: '#d9bc84', roughness: .35, metalness: .5 })
-  const darkMetal = () => new THREE.MeshStandardMaterial({ color: '#2c2c34', roughness: .5, metalness: .2 })
-  const silver = () => new THREE.MeshStandardMaterial({ color: '#dfe4ee', roughness: .3, metalness: .6 })
-  const register = (mesh: THREE.Mesh) => { group.add(mesh); materials.push(mesh.material as THREE.MeshStandardMaterial); return mesh }
+  const gold = () => new ToonMat({ color: '#d9bc84', roughness: .35, metalness: .5 })
+  const darkMetal = () => new ToonMat({ color: '#2c2c34', roughness: .5, metalness: .2 })
+  const silver = () => new ToonMat({ color: '#dfe4ee', roughness: .3, metalness: .6 })
+  const register = (mesh: THREE.Mesh) => { group.add(mesh); materials.push(mesh.material as ToonMat); return mesh }
   for (const id of config.accessories) {
     if (id === 'glasses-round' || id === 'glasses-square') {
       const glassesGroup = new THREE.Group()
@@ -902,7 +977,7 @@ function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: 
       pin.position.set(0.52, 0.58, 0.42); pin.rotation.set(0.35, 0.55, 0.25)
       register(pin)
     } else if (id === 'ribbon') {
-      const ribbonMaterial = new THREE.MeshStandardMaterial({ color: '#e88a9a', roughness: .55 })
+      const ribbonMaterial = new ToonMat({ color: '#e88a9a', roughness: .55 })
       for (const side of [-1, 1]) {
         const petal = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.065, 0.02), ribbonMaterial)
         petal.position.set(0.47 + side * 0.075, 0.63 + side * 0.01, 0.45)
@@ -914,7 +989,7 @@ function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: 
       register(knot)
     } else if (id === 'headphones') {
       const bandMaterial = darkMetal()
-      const cushion = new THREE.MeshStandardMaterial({ color: '#1a1717', roughness: .88 })
+      const cushion = new ToonMat({ color: '#1a1717', roughness: .88 })
       const band = new THREE.Mesh(new THREE.TorusGeometry(.89, .045, 12, 36, Math.PI), bandMaterial)
       band.scale.set(1, 1.11, 1.7)
       band.position.set(0, .08, -.07)
@@ -942,7 +1017,7 @@ function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: 
         register(rim)
       }
     } else if (id === 'scarf') {
-      const scarfMaterial = new THREE.MeshStandardMaterial({ color: '#d9bc84', roughness: .85 })
+      const scarfMaterial = new ToonMat({ color: '#d9bc84', roughness: .85 })
       const wrap = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.088, 10, 24), scarfMaterial)
       wrap.rotation.x = Math.PI / 2 - 0.08
       wrap.position.set(0, -0.86, 0.02)
@@ -951,7 +1026,7 @@ function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: 
       tail.position.set(0.17, -1.14, 0.40); tail.rotation.z = 0.14
       register(tail)
     } else if (id === 'camera') {
-      const bodyMaterial = new THREE.MeshStandardMaterial({ color: '#3a3f52', roughness: .6 })
+      const bodyMaterial = new ToonMat({ color: '#3a3f52', roughness: .6 })
       const cameraBody = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.115, 0.07), bodyMaterial)
       cameraBody.position.set(0.33, -0.12, 0.46); cameraBody.rotation.y = -0.35
       register(cameraBody)
@@ -961,18 +1036,18 @@ function buildAccessories(config: AvatarConfigV2, eyePositions: { x: number; y: 
       register(lens)
       const strap = new THREE.Mesh(tubeAlong([
         new THREE.Vector3(-0.62, 0.34, 0.42), new THREE.Vector3(0.1, 0.02, 0.62), new THREE.Vector3(0.52, -0.38, 0.40),
-      ], [0.014, 0.013, 0.012], 6), new THREE.MeshStandardMaterial({ color: '#4a443a', roughness: .8 }))
+      ], [0.014, 0.013, 0.012], 6), new ToonMat({ color: '#4a443a', roughness: .8 }))
       register(strap)
     }
   }
   return { group, glasses }
 }
 
-function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.MeshStandardMaterial; hairMaterial: THREE.MeshStandardMaterial; lipMaterial: THREE.MeshStandardMaterial }, radioEyes: boolean, reference?: HTMLImageElement): {
+function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: ToonMat; hairMaterial: ToonMat; lipMaterial: ToonMat }, radioEyes: boolean, reference?: HTMLImageElement): {
   eyes: { group: THREE.Group; gaze: THREE.Group; lid: THREE.Object3D; smileBand: THREE.Object3D }[]
   brows: THREE.Object3D[]
-  browMaterial: THREE.MeshStandardMaterial
-  lashMaterial: THREE.MeshStandardMaterial
+  browMaterial: ToonMat
+  lashMaterial: ToonMat
   lipGroup: THREE.Group
   mouthLine: THREE.Mesh
   blushDiscs: THREE.Mesh[]
@@ -985,7 +1060,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   const ey = 0.10 + eyes.eyeHeight * 0.0009
   const eyeR = 0.134
   // 巩膜/虹膜加少量自发光：夜景主题光照弱，避免眼白发灰、眼珠黑成无层次色块
-  const whiteMaterial = new THREE.MeshStandardMaterial({ color: radioEyes ? '#ece1d7' : '#fbf9f4', roughness: radioEyes ? .52 : .16, emissive: '#5a564e', emissiveIntensity: radioEyes ? .10 : .55 })
+  const whiteMaterial = new ToonMat({ color: radioEyes ? '#ece1d7' : '#fbf9f4', roughness: radioEyes ? .52 : .16, emissive: '#5a564e', emissiveIntensity: radioEyes ? .10 : .55 })
   const irisColor = IRIS_HEX[eyes.iris] ?? IRIS_HEX['dark-brown']
   if (radioEyes) {
     if (!reference) whiteMaterial.map = radioEyeTexture(irisColor)
@@ -994,15 +1069,15 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
     whiteMaterial.color.set('#ffffff')
     whiteMaterial.side = THREE.DoubleSide
   }
-  const irisMaterial = new THREE.MeshStandardMaterial({
+  const irisMaterial = new ToonMat({
     color: irisColor, roughness: .25,
     emissive: new THREE.Color(irisColor).multiplyScalar(0.42),
   })
-  const pupilMaterial = new THREE.MeshStandardMaterial({ color: '#14100e', roughness: .2 })
+  const pupilMaterial = new ToonMat({ color: '#14100e', roughness: .2 })
   const highlightMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff' })
-  const lidMaterial = new THREE.MeshStandardMaterial({ color: parts.skinMaterial.color.clone().multiplyScalar(.97), roughness: .55 })
-  const lowerLidMaterial = new THREE.MeshStandardMaterial({ color: parts.skinMaterial.color.clone().multiplyScalar(1.03), roughness: .4 })
-  const lashMaterial = new THREE.MeshStandardMaterial({ color: darken(hslToHex(config.hair.color), .25), roughness: .5 })
+  const lidMaterial = new ToonMat({ color: parts.skinMaterial.color.clone().multiplyScalar(.97), roughness: .55 })
+  const lowerLidMaterial = new ToonMat({ color: parts.skinMaterial.color.clone().multiplyScalar(1.03), roughness: .4 })
+  const lashMaterial = new ToonMat({ color: darken(hslToHex(config.hair.color), .25), roughness: .5 })
   for (const side of [-1, 1]) {
     const group = new THREE.Group()
     group.position.set(side * ex, ey, 0.555)
@@ -1020,7 +1095,6 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
     const eyeMaterial = radioEyes && reference ? whiteMaterial.clone() : whiteMaterial
     if (radioEyes && reference) {
       eyeMaterial.map = referenceEye(reference, side)
-      eyeMaterial.roughness = .78
       eyeMaterial.transparent = true
       eyeMaterial.depthWrite = false
       eyeMaterial.alphaTest = .01
@@ -1069,7 +1143,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
     lowerLid.scale.z = 0.92
     lowerLid.userData.noShadow = true
     group.add(lowerLid)
-    const smileBand = new THREE.Mesh(new THREE.SphereGeometry(eyeR * 0.55, 12, 8), new THREE.MeshStandardMaterial({
+    const smileBand = new THREE.Mesh(new THREE.SphereGeometry(eyeR * 0.55, 12, 8), new ToonMat({
       color: lighten(skinHex, .12), roughness: .6, transparent: true, opacity: clamp(eyes.smileBand * 0.008, 0, .8),
     }))
     smileBand.userData.noShadow = true
@@ -1079,7 +1153,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
     eyeGroups.push({ group, gaze, lid, smileBand })
   }
   const brows: THREE.Object3D[] = []
-  const browMaterial = new THREE.MeshStandardMaterial({ color: darken(hslToHex(config.hair.color), .72), roughness: .55 })
+  const browMaterial = new ToonMat({ color: darken(hslToHex(config.hair.color), .72), roughness: .55 })
   const browR = 0.017 * (1 + eyes.browThick * 0.0009)
   const by = 0.30 + eyes.browHeight * 0.0005
   const bx = 0.27 + eyes.browSpace * 0.0009
@@ -1112,7 +1186,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
     lipGroup.add(upper)
   }
   // 唇峰四点：中心浅凹 + 两侧峰
-  const notch = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshStandardMaterial({ color: skinHex, roughness: .6 }))
+  const notch = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new ToonMat({ color: skinHex, roughness: .6 }))
   notch.scale.set(0.028, 0.014, 0.016)
   notch.position.set(0, 0.020, 0.006)
   lipGroup.add(notch)
@@ -1121,7 +1195,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   lower.name = 'lower_lip'
   lower.position.set(0, -0.022, 0.008)
   lipGroup.add(lower)
-  const lineMaterial = new THREE.MeshStandardMaterial({ color: darken(skinHex, .45), roughness: .5 })
+  const lineMaterial = new ToonMat({ color: darken(skinHex, .45), roughness: .5 })
   const cornerY = lips.corner * 0.00046
   const mouthLine = new THREE.Mesh(new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(
     new THREE.Vector3(-mw, 0.004, 0.020), new THREE.Vector3(0, cornerY, 0.023), new THREE.Vector3(mw, 0.004, 0.020),
@@ -1130,7 +1204,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   const blushDiscs: THREE.Mesh[] = []
   const blushOpacity = clamp(skin.blush * 0.007, 0, .65)
   if (blushOpacity > 0.02 && !radioEyes) {
-    const blushMaterial = new THREE.MeshStandardMaterial({ color: '#f0958c', transparent: true, opacity: blushOpacity, roughness: .8 })
+    const blushMaterial = new ToonMat({ color: '#f0958c', transparent: true, opacity: blushOpacity, roughness: .8 })
     for (const side of [-1, 1]) {
       const disc = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), blushMaterial)
       disc.scale.set(0.115, 0.062, 0.024)
@@ -1142,7 +1216,7 @@ function buildFaceFeatures(config: AvatarConfigV2, parts: { skinMaterial: THREE.
   let freckles: THREE.InstancedMesh | null = null
   if (skin.freckles !== 'none') {
     const count = skin.freckles === 'dense' ? 26 : 13
-    freckles = new THREE.InstancedMesh(new THREE.SphereGeometry(0.011, 6, 4), new THREE.MeshStandardMaterial({ color: darken(skinHex, .55), roughness: .8 }), count)
+    freckles = new THREE.InstancedMesh(new THREE.SphereGeometry(0.011, 6, 4), new ToonMat({ color: darken(skinHex, .55), roughness: .8 }), count)
     const matrix = new THREE.Matrix4()
     for (let i = 0; i < count; i++) {
       const side = i % 2 === 0 ? -1 : 1
@@ -1178,22 +1252,21 @@ function buildAvatar(config: AvatarConfigV2, radio = config.hair.style === 'radi
   const root = new THREE.Group()
   const knit = knitTexture(radio)
   const skinHex = hslToHex(config.skin.tone)
-  const skinMaterial = new THREE.MeshPhysicalMaterial({
-    color: skinHex, roughness: .68, metalness: 0,
-    sheen: .38, sheenRoughness: .8, sheenColor: new THREE.Color(skinHex).lerp(new THREE.Color('#ffe9dd'), .5),
+  const skinMaterial = new ToonMat({
+    ramp: 'skin',
+    color: skinHex,
     // 暖红自发光底：冷色主题光下肤色仍有血色，不至发灰发白
     emissive: '#4a2e26', emissiveIntensity: .07,
   })
   const strands = strandTexture()
-  const hairMaterial = new THREE.MeshStandardMaterial({
-    color: hsl(config.hair.color), roughness: radio ? .69 : .58, metalness: .01, side: THREE.DoubleSide, map: strands,
-    ...(radio && { normalMap: knitNormal(strands), normalScale: new THREE.Vector2(.32, .32) }),
+  const hairMaterial = new ToonMat({
+    ramp: 'hard', color: hsl(config.hair.color), side: THREE.DoubleSide, map: strands,
   })
   hairMaterial.name = 'hair'
-  const lipMaterial = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(hslToHex(config.skin.lipTint)).lerp(new THREE.Color(skinHex), .3), roughness: .45, metalness: 0,
+  const lipMaterial = new ToonMat({
+    ramp: 'silk', color: new THREE.Color(hslToHex(config.skin.lipTint)).lerp(new THREE.Color(skinHex), .3),
   })
-  const outfitMaterials: THREE.MeshStandardMaterial[] = []
+  const outfitMaterials: ToonMat[] = []
   const headPicks: HeadPicks = {
     faceWidth: config.face.faceWidth, jawWidth: config.face.jawWidth, jawAngle: config.face.jawAngle,
     chinLength: config.face.chinLength, cheekBone: config.face.cheekBone, cheekFat: config.face.cheekFat,
@@ -1340,7 +1413,7 @@ function applyFeatures(parts: AvatarParts, config: AvatarConfigV2) {
       eyeSurface.geometry.computeBoundingSphere()
     }
     const smileMesh = entry.smileBand as THREE.Mesh
-    const material = smileMesh.material as THREE.MeshStandardMaterial
+    const material = smileMesh.material as ToonMat
     material.opacity = clamp(eyes.smileBand * 0.008, 0, .8)
     material.needsUpdate = true
   }
@@ -1391,7 +1464,7 @@ function applyFeatures(parts: AvatarParts, config: AvatarConfigV2) {
   // 腮红透明度增量更新
   const blushOpacity = clamp(config.skin.blush * 0.007, 0, .65)
   for (const disc of parts.blushDiscs) {
-    const material = disc.material as THREE.MeshStandardMaterial
+    const material = disc.material as ToonMat
     material.opacity = blushOpacity
     material.needsUpdate = true
   }
@@ -1432,6 +1505,8 @@ export class AvatarEngine {
   private portraitReference?: HTMLImageElement
   private onPick?: (region: PickRegion) => void
   private disposed = false
+  private outlineShells: THREE.Mesh[] = []
+  private outlineSyncColor = new THREE.Color()
 
   constructor(container: HTMLElement, config: AvatarConfigV2, options: { theme?: EngineTheme; onPick?: (region: PickRegion) => void; reducedMotion?: boolean; radioPortrait?: boolean; portraitReference?: HTMLImageElement } = {}) {
     this.container = container
@@ -1448,8 +1523,8 @@ export class AvatarEngine {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.12
+    // NPR 关键：禁用电影级 tone mapping，让 toon ramp 的平涂色阶原样输出（ACES 会把色阶压灰）
+    this.renderer.toneMapping = THREE.NoToneMapping
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     container.appendChild(this.renderer.domElement)
@@ -1463,9 +1538,30 @@ export class AvatarEngine {
     this.parts = built.parts
     this.applyStyleTags()
     this.rig.add(built.root)
+    this.applyOutlines(built.root)
     this.attachEvents()
     this.resize()
     this.loop()
+  }
+
+  // NPR 描边 pass：对根节点下全部体积网格逐个挂 inverted-hull 壳（小件/半透明自动跳过）
+  private applyOutlines(root: THREE.Object3D) {
+    const shells: THREE.Mesh[] = []
+    root.traverse(object => {
+      if (!(object instanceof THREE.Mesh) || object.userData.isOutline) return
+      // 按部件半径分档描边粗细：头/发/衣主轮廓粗，中等件细——层级感接近插画笔触
+      const geometry = object.geometry as THREE.BufferGeometry
+      if (!geometry.boundingSphere) geometry.computeBoundingSphere()
+      const radius = geometry.boundingSphere?.radius ?? 0
+      const thickness = radius > 0.5 ? 0.02 : radius > 0.22 ? 0.013 : 0.009
+      const before = object.children.length
+      attachOutline(object, thickness)
+      if (object.children.length > before) {
+        const shell = object.children[object.children.length - 1] as THREE.Mesh
+        shells.push(shell)
+      }
+    })
+    this.outlineShells = shells
   }
 
   private applyTheme(theme: EngineTheme) {
@@ -1652,6 +1748,16 @@ export class AvatarEngine {
     const delta = this.clock.getDelta()
     const time = this.clock.elapsedTime
     if (!this.parts) return
+    // 描边色跟随基色（换发色/换衣色/主题联动时描边同步深化）
+    for (const shell of this.outlineShells) {
+      const parent = shell.parent as THREE.Mesh | null
+      if (!parent) continue
+      const material = parent.material as THREE.MeshToonMaterial | null
+      if (!material?.color) continue
+      this.outlineSyncColor.copy(material.color).lerp(INK, 0.72)
+      const uniform = (shell.material as THREE.ShaderMaterial).uniforms.uColor.value as THREE.Color
+      uniform.copy(this.outlineSyncColor)
+    }
     this.yaw += (this.yawTarget - this.yaw) * Math.min(1, delta * 9)
     this.distance += (this.distanceTarget - this.distance) * Math.min(1, delta * 8)
     this.rig.rotation.y = this.yaw
