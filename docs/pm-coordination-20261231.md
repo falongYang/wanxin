@@ -7,9 +7,17 @@
 
 | 编号 | 会话 ID | 任务 | 状态(2026-12-31) | 产出形态 |
 |---|---|---|---|---|
-| T1 | ses_de8ff840fffealEj9EJZ5zz230 | 读取工作空间并制定开发计划 | running | 计划文档（docs/ 或根目录） |
-| T2 | ses_d351f99f1ffeTDHu4MfcuR76yP | uni-app 前端重构适配 | idle（未动工） | 独立 uni-app 工程 |
-| T3 | ses_de587ab6bffeIR71HTGO0g2O8f | 万信人物形象与功能设计 | running | 现有工程内迭代 + 设计文档 |
+| T1 | ses_de8ff840fffealEj9EJZ5zz230 | 读取工作空间并制定开发计划 | ✅ 已收敛（曾越界参与代码收尾，见终态记录） | P0 功能打磨 commit f10dad8 |
+| T2 | ses_d351f99f1ffeTDHu4MfcuR76yP | uni-app 前端重构适配 | 💤 未动工（等待启动，边界已就位） | 无 |
+| T3 | ses_de587ab6bffeIR71HTGO0g2O8f | 万信人物形象与功能设计 | ✅ 已完成 | NPR 形象渲染 commit 501bb51 + P0 功能集 f10dad8 |
+
+## 终态验收记录（PM 总控，2026-12-31 16:00）
+
+- 全量测试：`npm test` **91/91 通过**（含 T3 新增 safety / care-schedule / export 用例）
+- 构建：`tsc --noEmit + vite build` 通过（three 独立 chunk 617KB，主包 271KB）
+- 定责结论：中途 6 个测试失败文件经基线（git worktree HEAD）对比定责——4 个并发 flake（串行全过）、2 个为 fixture 邀请 `expiresAt: 2026-12-01` 时间炸弹过期所致（已修复）；T3 真缺陷仅 1 处（危机护栏漏报「没有什么意义」类表达），已在途修复并回归通过；`features.mjs` 错字「堆砰→堆砌」由 PM 修复入库。
+- 提交闭环：`f10dad8`（P0 体验打磨版，16 文件）+ `501bb51`（T3 NPR 形象渲染，4 文件），工作树已收净。
+- T1 越界裁量：其代码改动与 T3 同功能线且最终全绿，裁量为「接力完善」，未回滚。
 
 ## 2. 写入边界（冲突防控核心）
 

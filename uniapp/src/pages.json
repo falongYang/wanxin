@@ -1,0 +1,49 @@
+{
+  "pages": [
+    {
+      "path": "pages/foyer/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/chat/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/cards/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/cards/detail",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/moments/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/me/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/avatar/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/services/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/rituals/index",
+      "style": { "navigationStyle": "custom" }
+    },
+    {
+      "path": "pages/interactions/index",
+      "style": { "navigationStyle": "custom" }
+    }
+  ],
+  "globalStyle": {
+    "navigationStyle": "custom",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#060a14"
+  }
+}
