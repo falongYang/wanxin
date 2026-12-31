@@ -36,7 +36,9 @@ export default defineConfig({
   plugins: [uni(), wanxinPacksServer()],
   server: {
     proxy: {
-      '/api': 'http://127.0.0.1:3001',
+      // 3101：T2 验证用 development+stub 实例（.temp/uniapp/verify.sqlite）；
+      // 3001：本地生产化受控实例。联调时按需切换。
+      '/api': 'http://127.0.0.1:3101',
     },
   },
 })

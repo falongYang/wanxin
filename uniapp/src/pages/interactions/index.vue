@@ -122,10 +122,11 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, defineComponent, h } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { api } from '../../api/client.js'
 import { pageVars } from '../../common/theme.js'
+import FutureLetters from './future-letters.vue'
 
 const TITLES = { choices: '三轮二选一', story: '一起走一段', timer: '同频十分钟', seasonal: '跨年零点电台' }
 const SHADES = [['amber', '暖杏'], ['blue', '夜蓝'], ['rose', '浅玫瑰']]
@@ -159,9 +160,10 @@ const timerText = computed(() => Math.floor(seconds.value / 60) + ':' + String(s
 const summary = computed(() => {
   const act = activity.value
   if (!act) return ''
-  if (act.kind === 'timer') return '和' + characterName.value + '一起做了这件事：' + act.note
+  if (act.kind === 'timer') return '和' + characterName.value + '一起做了这件事：' + (act.note || '')
+  if (!catalog.value) return ''
   const ending = act.kind === 'seasonal' ? catalog.value.seasonalEndings : catalog.value.endings
-  return act.steps.map((step, index) => rows.value[index][0] + ' ' + rows.value[index][step + 1]).join('\n') + '\n' + (ending[act.steps[act.steps.length - 1]] || '')
+  return act.steps.map((step, index) => (rows.value[index] ? rows.value[index][0] + ' ' + rows.value[index][step + 1] : '')).join('\n') + '\n' + (ending[act.steps[act.steps.length - 1]] || '')
 })
 
 onLoad((options) => { if (options && options.from) from.value = options.from })
@@ -229,7 +231,7 @@ function pickShade(id) {
 }
 
 function beginRecap() {
-  recap.value = { title: TITLES[activity.value.kind], body: summary.value.trim() }
+  recap.value = { title: TITLES[activity.value.kind] || '一起做过的事', body: (summary.value || '').trim() }
 }
 
 function saveRecap() {
@@ -262,94 +264,4 @@ function close() {
   if (from.value === 'foyer') uni.reLaunch({ url: '/pages/foyer/index' })
   else uni.navigateBack({ fail: () => uni.reLaunch({ url: '/pages/foyer/index' }) })
 }
-
-/* ---------- 给未来写一封信（内联子组件，未就绪信件开启/撤回）---------- */
-const FutureLetters = defineComponent({
-  setup() {
-    const letters = ref([])
-    const recipient = ref('self')
-    const date = ref('')
-    const text = ref('')
-    const error = ref('')
-    const busy = ref(false)
-    const shanghaiDate = (offsetDays) => {
-      const shifted = new Date(Date.now() + offsetDays * 86400000 + 8 * 3600000)
-      const pad = (n) => (n < 10 ? '0' + n : '' + n)
-      return shifted.getUTCFullYear() + '-' + pad(shifted.getUTCMonth() + 1) + '-' + pad(shifted.getUTCDate())
-    }
-    const tomorrow = shanghaiDate(1)
-    const week = shanghaiDate(7)
-
-    onShow(() => {
-      api.getInteractions().then((value) => { letters.value = (value && value.letters) || [] }).catch(() => { error.value = '未来信件暂时无法载入。' })
-    })
-
-    async function write() {
-      if (busy.value) return
-      busy.value = true
-      error.value = ''
-      try {
-        const response = await api.interact({ action: 'letter', date: date.value, recipient: recipient.value, text: text.value })
-        letters.value = letters.value.filter((item) => item.id !== response.letter.id).concat(response.letter)
-        text.value = ''
-      } catch (failure) {
-        error.value = failure.message || '信件暂未保存。'
-      } finally {
-        busy.value = false
-      }
-    }
-
-    async function act(action, id) {
-      busy.value = true
-      error.value = ''
-      try {
-        const response = await api.interact({ action, id })
-        letters.value = action === 'retract' ? letters.value.filter((item) => item.id !== id) : letters.value.map((item) => (item.id === id && response.letter ? response.letter : item))
-      } catch (failure) {
-        error.value = failure.message || '暂时无法处理这封信。'
-      } finally {
-        busy.value = false
-      }
-    }
-
-    return () => h('view', { class: 'wx-card' }, [
-      h('text', { class: 'wx-card-title' }, '给未来写一封信'),
-      h('view', { style: 'display: flex; gap: 14rpx; align-items: center; margin-bottom: 14rpx;' }, [
-        h('text', { style: 'font-size: 25rpx; color: var(--wx-muted);' }, '收信人'),
-        h('picker', { mode: 'selector', range: ['给自己', '给角色'], value: recipient.value === 'self' ? 0 : 1, onChange: (e) => { recipient.value = Number(e.detail.value) === 0 ? 'self' : 'character' } }, [
-          h('view', { class: 'wx-chip' }, recipient.value === 'self' ? '给自己' : '给角色'),
-        ]),
-        h('button', { class: 'wx-chip', onClick: () => { date.value = tomorrow } }, '明天'),
-        h('button', { class: 'wx-chip', onClick: () => { date.value = week } }, '一周后'),
-      ]),
-      h('view', { style: 'display: flex; gap: 14rpx; align-items: center; margin-bottom: 14rpx;' }, [
-        h('text', { style: 'font-size: 25rpx; color: var(--wx-muted);' }, '开启日期'),
-        h('picker', { mode: 'date', value: date.value, start: tomorrow, onChange: (e) => { date.value = e.detail.value } }, [
-          h('view', { class: 'wx-chip' }, date.value || '选择日期'),
-        ]),
-      ]),
-      h('textarea', {
-        class: 'wx-form-textarea',
-        style: 'min-height: 160rpx; margin-bottom: 16rpx;',
-        placeholder: '写点想说的话…',
-        value: text.value,
-        onInput: (e) => { text.value = e.detail.value },
-      }),
-      h('button', { class: 'wx-btn', style: 'width: 100%;', disabled: busy.value || !text.value.trim() || !date.value, onClick: write }, '封存信件'),
-      error.value ? h('text', { class: 'wx-error' }, error.value) : null,
-      letters.value.length
-        ? h('view', { style: 'margin-top: 24rpx;' }, letters.value.map((letter) =>
-            h('view', { key: letter.id, style: 'padding: 20rpx 26rpx; border: 1rpx solid var(--wx-line); border-radius: 24rpx; margin-bottom: 14rpx;' }, [
-              h('text', { style: 'display: block; font-size: 25rpx; color: var(--wx-muted); margin-bottom: 10rpx;' }, letter.day + ' · ' + (letter.recipient === 'self' ? '写给自己' : '写给角色')),
-              letter.opened
-                ? h('text', { style: 'display: block; font-size: 26rpx; color: var(--wx-text); line-height: 1.8;' }, letter.text)
-                : h('view', { style: 'display: flex; gap: 14rpx;' }, [
-                    h('button', { class: 'wx-chip', disabled: busy.value || !letter.ready, onClick: () => act('open', letter.id) }, '开启'),
-                    h('button', { class: 'wx-chip', disabled: busy.value, onClick: () => act('retract', letter.id) }, '撤回'),
-                  ]),
-            ])))
-        : null,
-    ])
-  },
-})
 </script>

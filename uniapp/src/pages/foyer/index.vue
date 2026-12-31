@@ -222,7 +222,7 @@ function pickTheme(id) {
 
 function go(url) { uni.navigateTo({ url }) }
 function goChat() {
-  uni.navigateTo({ url: '/pages/chat/index?characterId=' + character.value.id + '&name=' + encodeURIComponent(character.value.name) })
+  uni.navigateTo({ url: '/pages/chat/index?characterId=' + character.value.id })
 }
 
 onShow(() => {

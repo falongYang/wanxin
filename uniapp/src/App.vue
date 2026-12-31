@@ -143,10 +143,10 @@ page {
 .wx-pick-avatar { flex: none; width: 116rpx; height: 116rpx; border-radius: 58rpx; overflow: hidden; background: var(--wx-field); }
 .wx-pick-avatar image { width: 100%; height: 100%; }
 .wx-pick-text { flex: 1; min-width: 0; }
-.wx-pick-name { font-size: 34rpx; color: var(--wx-text); font-family: "Songti SC", "Noto Serif SC", serif; }
-.wx-pick-scene { font-size: 22rpx; color: var(--wx-muted); margin-top: 4rpx; letter-spacing: 4rpx; }
-.wx-pick-intro { font-size: 24rpx; color: var(--wx-text); margin-top: 10rpx; opacity: .85; }
-.wx-pick-opening { font-size: 22rpx; color: var(--wx-faint); margin-top: 8rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wx-pick-name { display: block; font-size: 34rpx; color: var(--wx-text); font-family: "Songti SC", "Noto Serif SC", serif; }
+.wx-pick-scene { display: block; font-size: 22rpx; color: var(--wx-muted); margin-top: 4rpx; letter-spacing: 4rpx; }
+.wx-pick-intro { display: block; font-size: 24rpx; color: var(--wx-text); margin-top: 10rpx; opacity: .85; }
+.wx-pick-opening { display: block; font-size: 22rpx; color: var(--wx-faint); margin-top: 8rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wx-pick-dot { flex: none; width: 34rpx; height: 34rpx; border-radius: 50%; border: 3rpx solid var(--wx-line); }
 .wx-character-card.wx-active .wx-pick-dot { border-color: var(--wx-gold); background: radial-gradient(circle, var(--wx-gold) 0 8rpx, transparent 9rpx); }
 .wx-gate-lead { padding: 0 48rpx; color: var(--wx-muted); font-size: 27rpx; }
